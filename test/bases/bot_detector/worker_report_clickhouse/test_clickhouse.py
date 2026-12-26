@@ -140,6 +140,24 @@ async def test_failed_insert_leaves_offsets_uncommitted(
 
 
 @pytest.mark.asyncio
+async def test_out_of_range_records_are_dropped_and_committed(
+    settings: ClickHouseSettings,
+    client: MagicMock,
+) -> None:
+    queue = AsyncMock()
+    queue.get_many.return_value = [
+        message(1700000000),
+        message(1700000001),
+    ]
+    queue.get_many.return_value[1].report.world_number = 2**16
+    queue.commit.return_value = None
+    await consume_batch(queue, client, settings)
+    rows = client.post.call_args.kwargs["data"].splitlines()
+    assert len(rows) == 1
+    queue.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_unsupported_version_advances_without_insert(
     settings: ClickHouseSettings,
 ) -> None:

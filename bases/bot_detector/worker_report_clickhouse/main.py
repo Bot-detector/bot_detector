@@ -20,7 +20,8 @@ reports_inserted_counter = Counter(
     "worker_report_clickhouse_reports_inserted", "Report rows inserted into ClickHouse"
 )
 reports_dropped_counter = Counter(
-    "worker_report_clickhouse_reports_dropped", "Reports with unsupported versions"
+    "worker_report_clickhouse_reports_dropped",
+    "Reports with unsupported versions or out-of-range values",
 )
 
 
@@ -29,7 +30,9 @@ class ClickHouseSettings(BaseSettings):
     CLICKHOUSE_USER: str = "default"
     CLICKHOUSE_PASSWORD: SecretStr = Field(default=...)
     MAX_BATCH_SIZE: PositiveInt = 10_000
-    MAX_INTERVAL_MS: PositiveInt = 5_000
+    # below ~100ms the Kafka adapter's int(time_left * 1000) truncates to 0
+    # before the first fetch and the loop degrades to empty polls
+    MAX_INTERVAL_MS: PositiveInt = Field(default=5_000, ge=100)
     METRICS_PORT: PositiveInt = 8000
 
 
@@ -43,9 +46,10 @@ async def consume_batch(
     if isinstance(batch, Exception):
         raise batch
     rows = [
-        encode_report(report)
+        row
         for record in batch
         if (report := record.supported_report()) is not None
+        and (row := encode_report(report)) is not None
     ]
     reports_dropped_counter.inc(len(batch) - len(rows))
     if rows:

@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -76,6 +77,41 @@ def test_z_matches_archive_mapping(
     report.z_coord = z
     row = orjson.loads(encode_report(report))
     assert row["z"] == expected_z
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("world_number", 2**16),
+        ("region_id", -1),
+    ],
+)
+def test_encode_drops_out_of_range_scalars(
+    report: ParsedDetection, field: str, value: int
+) -> None:
+    setattr(report, field, value)
+    assert encode_report(report) is None
+
+
+def test_encode_drops_out_of_range_equipment_id(report: ParsedDetection) -> None:
+    report.equipment.equip_head_id = 2**32
+    assert encode_report(report) is None
+
+
+@pytest.mark.asyncio
+async def test_insert_returns_timeouts_as_values(client: MagicMock) -> None:
+    response = client.post.return_value.__aenter__.return_value
+    response.read.side_effect = asyncio.TimeoutError
+    error = await insert_report_events(client, "http://clickhouse:8123", [b"{}"])
+    assert isinstance(error, asyncio.TimeoutError)
+
+
+@pytest.mark.asyncio
+async def test_insert_propagates_cancellation(client: MagicMock) -> None:
+    response = client.post.return_value.__aenter__.return_value
+    response.read.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await insert_report_events(client, "http://clickhouse:8123", [b"{}"])
 
 
 @pytest.mark.asyncio
