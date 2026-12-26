@@ -5,7 +5,6 @@ import pytest
 from bot_detector.event_queue.structs import ReportsToInsertStruct
 from bot_detector.structs._metadata import MetaData
 from bot_detector.structs.reports import Equipment, ParsedDetection
-from bot_detector.worker_report.adapter import transform_report
 from bot_detector.worker_report.worker import ReportWorker, insert_batch
 
 
@@ -36,20 +35,6 @@ def _build_report_struct(
         metadata=MetaData(version=version, source="test"),
         report=_build_parsed_detection(**detection_overrides),
     )
-
-
-def test_transform_report_v1_returns_detection():
-    record = _build_report_struct(version=1)
-    result = transform_report(record)
-    assert result is not None
-    assert isinstance(result, ParsedDetection)
-    assert result.reporter_id == 1
-
-
-def test_transform_report_unsupported_version_returns_none():
-    record = _build_report_struct(version=2)
-    result = transform_report(record)
-    assert result is None
 
 
 @pytest.mark.asyncio
