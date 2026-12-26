@@ -49,11 +49,20 @@ jobs:
           persist-credentials: false
       - name: Check the ClickHouse worker command before publishing
         run: |
-          grep -qE 'command:.*worker_report_clickhouse' \
-            worker-report-ch/deployment.yaml || {
-            echo "::error::Set worker-report-ch/deployment.yaml container command to worker_report_clickhouse first"
-            exit 1
-          }
+          uv run --with pyyaml python - <<'EOF'
+          import yaml
+
+          with open("worker-report-ch/deployment.yaml") as f:
+              manifest = yaml.safe_load(f)
+          commands = [
+              " ".join(container.get("command") or [])
+              for container in manifest["spec"]["template"]["spec"]["containers"]
+          ]
+          assert "worker_report_clickhouse" in commands, (
+              "Set the worker-report-ch/deployment.yaml container command to "
+              "worker_report_clickhouse first"
+          )
+          EOF
 
   build:
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'

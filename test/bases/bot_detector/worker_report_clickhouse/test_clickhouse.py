@@ -7,7 +7,7 @@ from bot_detector.event_queue.structs import ReportsToInsertStruct
 from bot_detector.structs._metadata import MetaData
 from bot_detector.structs.reports import Equipment, ParsedDetection
 from bot_detector.worker_report_clickhouse.main import ClickHouseSettings, consume_batch
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, SecretStr, ValidationError
 
 
 @pytest.fixture
@@ -46,6 +46,16 @@ def client() -> MagicMock:
     response.status = 200
     response.read = AsyncMock(return_value=b"")
     return client
+
+
+def test_settings_reject_sub_100ms_intervals() -> None:
+    kwargs = {
+        "CLICKHOUSE_URL": HttpUrl("http://clickhouse:8123"),
+        "CLICKHOUSE_PASSWORD": SecretStr("local"),
+    }
+    assert ClickHouseSettings(MAX_INTERVAL_MS=100, **kwargs).MAX_INTERVAL_MS == 100
+    with pytest.raises(ValidationError):
+        ClickHouseSettings(MAX_INTERVAL_MS=99, **kwargs)
 
 
 @pytest.mark.asyncio

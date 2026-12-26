@@ -30,8 +30,8 @@ class ClickHouseSettings(BaseSettings):
     CLICKHOUSE_USER: str = "default"
     CLICKHOUSE_PASSWORD: SecretStr = Field(default=...)
     MAX_BATCH_SIZE: PositiveInt = 10_000
-    # below ~100ms the Kafka adapter's int(time_left * 1000) truncates to 0
-    # before the first fetch and the loop degrades to empty polls
+    # below 1ms of remaining budget the poll loop truncates to zero and
+    # degenerates to empty polls; keep a usable minimum
     MAX_INTERVAL_MS: PositiveInt = Field(default=5_000, ge=100)
     METRICS_PORT: PositiveInt = 8000
 

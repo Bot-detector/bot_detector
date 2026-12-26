@@ -84,6 +84,11 @@ def test_z_matches_archive_mapping(
     [
         ("world_number", 2**16),
         ("region_id", -1),
+        ("reporter_id", 2**32),
+        ("x_coord", 2**31),
+        ("equip_ge_value", 2**63),
+        ("ts", 2**32 * 1000),
+        ("ts", -1000),
     ],
 )
 def test_encode_drops_out_of_range_scalars(
@@ -91,6 +96,23 @@ def test_encode_drops_out_of_range_scalars(
 ) -> None:
     setattr(report, field, value)
     assert encode_report(report) is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("region_id", 2**32 - 1),
+        ("world_number", 2**16 - 1),
+        ("x_coord", 2**31 - 1),
+        ("equip_ge_value", -(2**63) + 1),
+        ("ts", 2**32 - 1),
+    ],
+)
+def test_encode_accepts_exact_maxima(
+    report: ParsedDetection, field: str, value: int
+) -> None:
+    setattr(report, field, value)
+    assert encode_report(report) is not None
 
 
 def test_encode_drops_out_of_range_equipment_id(report: ParsedDetection) -> None:

@@ -1,6 +1,5 @@
 import logging
 
-
 from bot_detector.structs._metadata import MetaData
 from bot_detector.structs.reports import ParsedDetection
 from pydantic import BaseModel
