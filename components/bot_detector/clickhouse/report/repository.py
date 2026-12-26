@@ -1,11 +1,8 @@
-import asyncio
-
-import aiohttp
 import orjson
 from bot_detector.structs import ParsedDetection
 from pydantic import BaseModel, Field, ValidationError
 
-INSERT_REPORTS_QUERY = "INSERT INTO analytics.report_events FORMAT JSONEachRow"
+REPORT_EVENTS_TABLE = "analytics.report_events"
 
 
 class ReportEvent(BaseModel):
@@ -79,39 +76,3 @@ def encode_report(report: ParsedDetection) -> bytes | None:
     except ValidationError:
         return None
     return orjson.dumps(event.model_dump())
-
-
-async def insert_report_events(
-    client: aiohttp.ClientSession,
-    url: str,
-    rows: list[bytes],
-) -> Exception | None:
-    """Insert JSONEachRow rows and return an error instead of raising.
-
-    wait_end_of_query keeps the response open until ClickHouse has stored the
-    part, so callers can commit Kafka offsets only after the insert is durable.
-    """
-    try:
-        async with client.post(
-            url,
-            params={
-                "query": INSERT_REPORTS_QUERY,
-                "wait_end_of_query": "1",
-                "async_insert": "0",
-            },
-            data=b"\n".join(rows),
-            allow_redirects=False,
-        ) as response:
-            if response.status != 200:
-                # the body carries the actual cause (type mismatch,
-                # TOO_MANY_PARTS, auth); keep it readable in the restart loop
-                body = await response.text()
-                return RuntimeError(
-                    f"ClickHouse insert failed with HTTP {response.status}: "
-                    f"{body[:200]}"
-                )
-            await response.read()
-    # timeouts are not ClientError subclasses; CancelledError must propagate
-    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-        return err
-    return None

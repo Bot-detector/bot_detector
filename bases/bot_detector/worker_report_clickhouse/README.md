@@ -3,9 +3,10 @@
 The `worker_report_clickhouse` project packages this base as
 `quay.io/bot_detector/report-worker-ch`. The process reads `reports.to_insert`
 via the event queue component, validates report versions, and uses the
-clickhouse component to encode and insert ClickHouse rows. It posts batches to
-`analytics.report_events` over HTTP. ClickHouse handles storage and S3
-credentials.
+clickhouse component for both transport and rows: `ClickHouseClient` posts
+JSONEachRow batches over HTTP (errors as values) and `ReportEvent` bounds each
+row by the `analytics.report_events` columns. ClickHouse handles storage and
+S3 credentials.
 
 Configure `BOOTSTRAP_SERVERS`, `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD`.
 Defaults are `CLICKHOUSE_USER=default`, `MAX_BATCH_SIZE=10000`,

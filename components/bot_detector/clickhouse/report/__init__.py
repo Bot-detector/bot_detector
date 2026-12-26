@@ -1,3 +1,3 @@
-from .repository import encode_report, insert_report_events
+from .repository import REPORT_EVENTS_TABLE, encode_report
 
-__all__ = ["encode_report", "insert_report_events"]
+__all__ = ["REPORT_EVENTS_TABLE", "encode_report"]

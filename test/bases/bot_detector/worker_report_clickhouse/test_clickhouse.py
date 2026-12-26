@@ -1,8 +1,9 @@
-import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import orjson
 import pytest
+from bot_detector.clickhouse import ClickHouseClient
+from bot_detector.clickhouse.report import REPORT_EVENTS_TABLE
 from bot_detector.event_queue.structs import ReportsToInsertStruct
 from bot_detector.structs._metadata import MetaData
 from bot_detector.structs.reports import Equipment, ParsedDetection
@@ -41,10 +42,8 @@ def message(ts: int, version: int = 1) -> ReportsToInsertStruct:
 
 @pytest.fixture
 def client() -> MagicMock:
-    client = MagicMock()
-    response = client.post.return_value.__aenter__.return_value
-    response.status = 200
-    response.read = AsyncMock(return_value=b"")
+    client = MagicMock(spec=ClickHouseClient)
+    client.insert_json_each_row = AsyncMock(return_value=None)
     return client
 
 
@@ -59,7 +58,7 @@ def test_settings_reject_sub_100ms_intervals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mixed_batch_sends_supported_rows_in_one_synchronous_insert(
+async def test_mixed_batch_sends_supported_rows_in_one_insert(
     settings: ClickHouseSettings,
     client: MagicMock,
 ) -> None:
@@ -71,10 +70,10 @@ async def test_mixed_batch_sends_supported_rows_in_one_synchronous_insert(
     ]
     queue.commit.return_value = None
     await consume_batch(queue, client, settings)
-    client.post.assert_called_once()
-    request = client.post.call_args
-    assert request.args == (str(settings.CLICKHOUSE_URL),)
-    rows = request.kwargs["data"].splitlines()
+    client.insert_json_each_row.assert_awaited_once()
+    request = client.insert_json_each_row.await_args
+    assert request.kwargs["table"] == REPORT_EVENTS_TABLE
+    rows = request.kwargs["rows"]
     assert [orjson.loads(row)["reported_at"] for row in rows] == [
         1700000000,
         1700000001,
@@ -82,42 +81,47 @@ async def test_mixed_batch_sends_supported_rows_in_one_synchronous_insert(
 
 
 @pytest.mark.asyncio
-async def test_commit_waits_for_complete_response(
-    settings: ClickHouseSettings, client: MagicMock
+async def test_insert_error_stops_worker_without_commit(
+    settings: ClickHouseSettings,
+    client: MagicMock,
 ) -> None:
     queue = AsyncMock()
     queue.get_many.return_value = [message(1700000000)]
-    response = client.post.return_value.__aenter__.return_value
-    queue.commit.side_effect = lambda: response.read.assert_awaited_once()
-    await consume_batch(queue, client, settings)
-    queue.commit.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error", [asyncio.TimeoutError, asyncio.CancelledError])
-async def test_interrupted_response_leaves_batch_for_replay(
-    settings: ClickHouseSettings, client: MagicMock, error: type[BaseException]
-) -> None:
-    queue = AsyncMock()
-    queue.get_many.return_value = [message(1700000000)]
-    client.post.return_value.__aenter__.return_value.read.side_effect = error
-    with pytest.raises(error):
+    client.insert_json_each_row.return_value = RuntimeError("insert failed")
+    with pytest.raises(RuntimeError, match="insert failed"):
         await consume_batch(queue, client, settings)
     queue.commit.assert_not_awaited()
-    queue.put.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_commit_error_stops_worker_without_republishing(
-    settings: ClickHouseSettings, client: MagicMock
-) -> None:
+async def test_commit_error_stops_worker(settings: ClickHouseSettings) -> None:
     queue = AsyncMock()
     queue.get_many.return_value = [message(1700000000)]
     queue.commit.return_value = RuntimeError("commit failed")
+    client = MagicMock(spec=ClickHouseClient)
+    client.insert_json_each_row = AsyncMock(return_value=None)
     with pytest.raises(RuntimeError, match="commit failed"):
         await consume_batch(queue, client, settings)
-    client.post.assert_called_once()
-    queue.put.assert_not_awaited()
+    client.insert_json_each_row.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_records_are_dropped_and_committed(
+    settings: ClickHouseSettings,
+) -> None:
+    queue = AsyncMock()
+    queue.get_many.return_value = [
+        message(1700000000),
+        message(1700000001),
+    ]
+    queue.get_many.return_value[1].report.ts = 2**32 * 1000
+    queue.commit.return_value = None
+    client = MagicMock(spec=ClickHouseClient)
+    client.insert_json_each_row = AsyncMock(return_value=None)
+    await consume_batch(queue, client, settings)
+    rows = client.insert_json_each_row.await_args.kwargs["rows"]
+    assert len(rows) == 1
+    queue.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -127,43 +131,10 @@ async def test_empty_poll_can_advance_past_invalid_records(
     queue = AsyncMock()
     queue.get_many.return_value = []
     queue.commit.return_value = None
-    client = MagicMock()
+    client = MagicMock(spec=ClickHouseClient)
+    client.insert_json_each_row = AsyncMock(return_value=None)
     await consume_batch(queue, client, settings)
-    client.post.assert_not_called()
-    queue.commit.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_failed_insert_leaves_offsets_uncommitted(
-    settings: ClickHouseSettings,
-) -> None:
-    queue = AsyncMock()
-    queue.get_many.return_value = [message(1700000000)]
-    client = MagicMock()
-    response = client.post.return_value.__aenter__.return_value
-    response.status = 503
-    response.text = AsyncMock(return_value="Too many parts")
-    with pytest.raises(RuntimeError, match="503"):
-        await consume_batch(queue, client, settings)
-    queue.commit.assert_not_awaited()
-    queue.put.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_out_of_range_records_are_dropped_and_committed(
-    settings: ClickHouseSettings,
-    client: MagicMock,
-) -> None:
-    queue = AsyncMock()
-    queue.get_many.return_value = [
-        message(1700000000),
-        message(1700000001),
-    ]
-    queue.get_many.return_value[1].report.world_number = 2**16
-    queue.commit.return_value = None
-    await consume_batch(queue, client, settings)
-    rows = client.post.call_args.kwargs["data"].splitlines()
-    assert len(rows) == 1
+    client.insert_json_each_row.assert_not_awaited()
     queue.commit.assert_awaited_once()
 
 
@@ -174,9 +145,10 @@ async def test_unsupported_version_advances_without_insert(
     queue = AsyncMock()
     queue.get_many.return_value = [message(1, version=2)]
     queue.commit.return_value = None
-    client = MagicMock()
+    client = MagicMock(spec=ClickHouseClient)
+    client.insert_json_each_row = AsyncMock(return_value=None)
     await consume_batch(queue, client, settings)
-    client.post.assert_not_called()
+    client.insert_json_each_row.assert_not_awaited()
     queue.commit.assert_awaited_once()
 
 
@@ -185,5 +157,5 @@ async def test_failed_fetch_does_not_commit(settings: ClickHouseSettings) -> Non
     queue = AsyncMock()
     queue.get_many.return_value = RuntimeError("fetch failed")
     with pytest.raises(RuntimeError, match="fetch failed"):
-        await consume_batch(queue, MagicMock(), settings)
+        await consume_batch(queue, MagicMock(spec=ClickHouseClient), settings)
     queue.commit.assert_not_awaited()

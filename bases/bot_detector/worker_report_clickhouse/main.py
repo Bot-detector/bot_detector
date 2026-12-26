@@ -1,8 +1,8 @@
 import asyncio
 import logging
 
-import aiohttp
-from bot_detector.clickhouse.report import encode_report, insert_report_events
+from bot_detector.clickhouse import ClickHouseClient
+from bot_detector.clickhouse.report import REPORT_EVENTS_TABLE, encode_report
 from bot_detector.event_queue.adapters.kafka import (
     KafkaConfig,
     KafkaConsumerConfig,
@@ -38,7 +38,7 @@ class ClickHouseSettings(BaseSettings):
 
 async def consume_batch(
     queue: QueueConsumer[ReportsToInsertStruct],
-    client: aiohttp.ClientSession,
+    client: ClickHouseClient,
     settings: ClickHouseSettings,
 ) -> None:
     """Fail before polling again so Kafka can replay an unacknowledged batch."""
@@ -53,9 +53,8 @@ async def consume_batch(
     ]
     reports_dropped_counter.inc(len(batch) - len(rows))
     if rows:
-        error = await insert_report_events(
-            client=client,
-            url=str(settings.CLICKHOUSE_URL),
+        error = await client.insert_json_each_row(
+            table=REPORT_EVENTS_TABLE,
             rows=rows,
         )
         if error is not None:
@@ -92,13 +91,12 @@ async def main() -> None:
     if not isinstance(queue, QueueConsumer):
         raise TypeError("Expected a Kafka consumer")
     start_http_server(settings.METRICS_PORT)
-    async with aiohttp.ClientSession(
-        headers={
-            "X-ClickHouse-User": settings.CLICKHOUSE_USER,
-            "X-ClickHouse-Key": settings.CLICKHOUSE_PASSWORD.get_secret_value(),
-        },
-        timeout=aiohttp.ClientTimeout(total=60),
-    ) as client:
+    client = ClickHouseClient(
+        url=str(settings.CLICKHOUSE_URL),
+        user=settings.CLICKHOUSE_USER,
+        password=settings.CLICKHOUSE_PASSWORD.get_secret_value(),
+    )
+    async with client:
         await queue.start()
         try:
             while True:
