@@ -18,6 +18,8 @@ class ClickHouseClient:
         self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self) -> "ClickHouseClient":
+        if self._session is not None:
+            raise RuntimeError("ClickHouseClient re-entered while already active")
         self._session = aiohttp.ClientSession(
             headers={
                 "X-ClickHouse-User": self._user,
@@ -56,8 +58,9 @@ class ClickHouseClient:
             ) as response:
                 if response.status != 200:
                     # the body carries the actual cause (type mismatch,
-                    # TOO_MANY_PARTS, auth); keep it readable in the restart loop
-                    body = await response.text()
+                    # TOO_MANY_PARTS, auth); keep it readable in the restart
+                    # loop; errors="replace" keeps non-UTF-8 bodies decodable
+                    body = await response.text(errors="replace")
                     return RuntimeError(
                         f"ClickHouse insert failed with HTTP {response.status}: "
                         f"{body[:200]}"

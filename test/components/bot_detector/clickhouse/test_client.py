@@ -92,6 +92,16 @@ async def test_client_requires_context(client: ClickHouseClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_client_rejects_reentry() -> None:
+    client = ClickHouseClient(url=URL, user="default", password="pw")
+    async with client:
+        assert client._session is not None
+        with pytest.raises(RuntimeError, match="re-entered"):
+            async with client:
+                pass
+
+
+@pytest.mark.asyncio
 async def test_context_sets_auth_headers_and_closes_session() -> None:
     client = ClickHouseClient(url=URL, user="report_writer", password="pw")
     async with client as entered:
@@ -101,3 +111,4 @@ async def test_context_sets_auth_headers_and_closes_session() -> None:
         assert session.headers["X-ClickHouse-User"] == "report_writer"
         assert session.headers["X-ClickHouse-Key"] == "pw"
     assert client._session is None
+    assert session.closed
