@@ -70,6 +70,79 @@ services:
       kafka:
         condition: service_healthy
 
+  # CLICKHOUSE
+  rustfs:
+    image: rustfs/rustfs:1.0.4
+    restart: on-failure
+    environment:
+      RUSTFS_ACCESS_KEY: &access_key "${CLICKHOUSE_S3_ACCESS_KEY:-access_key}"
+      RUSTFS_SECRET_KEY: &secret_key "${CLICKHOUSE_S3_SECRET_KEY:-secret_key}"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail -s http://localhost:9000/health || exit 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+    networks:
+      - clickhouse
+
+  # create the storage.xml bucket; ClickHouse never creates buckets itself —
+  # use RustFS's own S3 CLI client image; -p ignores "already exists"
+  rustfs_clickhouse_bucket:
+    image: rustfs/rc:v0.1.37
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      ACCESS_KEY: *access_key
+      SECRET_KEY: *secret_key
+      BUCKET: "${CLICKHOUSE_S3_BUCKET:-clickhouse}"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        rc alias set rustfs http://rustfs:9000 "$$ACCESS_KEY" "$$SECRET_KEY"
+        rc bucket create -p "rustfs/$$BUCKET"
+    networks:
+      - clickhouse
+
+  # https://hub.docker.com/r/clickhouse/clickhouse-server
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.10.3.7
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          clickhouse-client --password "$$CLICKHOUSE_PASSWORD"
+          --query 'EXISTS TABLE analytics.report_events' | grep -qx 1
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    environment:
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_S3_ENDPOINT: "http://rustfs:9000/${CLICKHOUSE_S3_BUCKET:-clickhouse}/"
+      CLICKHOUSE_S3_ACCESS_KEY: *access_key
+      CLICKHOUSE_S3_SECRET_KEY: *secret_key
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9002:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./_infra/_clickhouse/storage.xml:/etc/clickhouse-server/config.d/storage_config.xml:ro
+      - ./_infra/_clickhouse/initdb:/docker-entrypoint-initdb.d/:ro
+    networks:
+      - clickhouse
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      rustfs_clickhouse_bucket:
+        condition: service_completed_successfully
+
   # MYSQL
   mysql:
     container_name: mysql
@@ -235,6 +308,27 @@ services:
         condition: service_healthy
       mysql_setup:
         condition: service_completed_successfully
+
+  worker_report_clickhouse:
+    container_name: worker_report_clickhouse
+    image: bd/worker_report_clickhouse:dev
+    build:
+      context: ./
+      dockerfile: projects/worker_report_clickhouse/Dockerfile
+      target: dev
+    restart: on-failure
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: clickhouse
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - clickhouse
+      - botdetector-network
 
   worker_report:
     container_name: worker_report
@@ -560,6 +654,11 @@ services:
       mysql_setup:
         condition: service_completed_successfully
 
+volumes:
+  rustfs-data:
+  clickhouse_data:
+
 networks:
+  clickhouse:
   botdetector-network:
     name: bd-network
