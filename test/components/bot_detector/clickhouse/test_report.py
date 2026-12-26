@@ -109,7 +109,7 @@ def test_encode_drops_out_of_range_scalars(
         ("ts", 2**32 - 1),
     ],
 )
-def test_encode_accepts_exact_maxima(
+def test_encode_accepts_column_boundaries(
     report: ParsedDetection, field: str, value: int
 ) -> None:
     setattr(report, field, value)
