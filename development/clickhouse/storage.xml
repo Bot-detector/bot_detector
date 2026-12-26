@@ -1,0 +1,28 @@
+<!-- dev variant of the k8s storage policy: hot/cold volume names and the
+     ssd_then_s3 policy name match database/clickhouse in bot-detector-k8s,
+     but the cold tier is a local disk instead of S3 -->
+<clickhouse>
+  <storage_configuration>
+    <disks>
+      <local_ssd>
+        <path>/var/lib/clickhouse/hot/</path>
+      </local_ssd>
+      <local_cold>
+        <path>/var/lib/clickhouse/cold/</path>
+      </local_cold>
+    </disks>
+    <policies>
+      <ssd_then_s3>
+        <volumes>
+          <hot>
+            <disk>local_ssd</disk>
+            <max_data_part_size_bytes>104857600</max_data_part_size_bytes>
+          </hot>
+          <cold>
+            <disk>local_cold</disk>
+          </cold>
+        </volumes>
+      </ssd_then_s3>
+    </policies>
+  </storage_configuration>
+</clickhouse>
