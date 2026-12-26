@@ -19,13 +19,14 @@ network. Default user, no password. Dev only.
 
 ## index strategy
 
-- bloom filters on `reported_id`, `reporting_id` and the equipment slots:
-  equality lookups only (`=`, `IN`). They prune granules for raw queries
-  and filtered aggregations alike; they do nothing for unfiltered
-  `GROUP BY` rollups
-- `region_id` needs no index: it is the second column of
-  `ORDER BY (reported_at, region_id)`, which serves time-scoped heatmaps
-  and region drill-downs through the primary key
+- bloom filters on `reported_id`, `reporting_id`, `region_id` and the
+  equipment slots: equality lookups only (`=`, `IN`). They prune granules
+  for raw queries and filtered aggregations alike; they do nothing for
+  unfiltered `GROUP BY` rollups
+- `region_id` is also the second column of `ORDER BY (reported_at,
+  region_id)`: time-scoped heatmaps and drill-downs prune through the
+  primary key, the bloom filter only pays off on region-only lookups
+  without a time bound
 - no minmax on `equip_ge_value`: the minmax index does not support
   `Nullable` columns. Make the column non-Nullable first if range filters
   on GE value become a workload

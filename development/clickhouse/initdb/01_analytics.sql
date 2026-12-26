@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS analytics.report_events
     INDEX idx_cape equip_cape_id TYPE bloom_filter GRANULARITY 4,
     INDEX idx_hands equip_hands_id TYPE bloom_filter GRANULARITY 4,
     INDEX idx_weapon equip_weapon_id TYPE bloom_filter GRANULARITY 4,
-    INDEX idx_shield equip_shield_id TYPE bloom_filter GRANULARITY 4
+    INDEX idx_shield equip_shield_id TYPE bloom_filter GRANULARITY 4,
+    INDEX idx_region region_id TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(reported_at)
