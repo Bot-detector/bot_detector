@@ -3,60 +3,82 @@ import asyncio
 import aiohttp
 import orjson
 from bot_detector.structs import ParsedDetection
+from pydantic import BaseModel, Field, ValidationError
 
 INSERT_REPORTS_QUERY = "INSERT INTO analytics.report_events FORMAT JSONEachRow"
 
-_UINT32_MAX = 2**32 - 1
 
+class ReportEvent(BaseModel):
+    """One analytics.report_events row, bounded by the ClickHouse columns.
 
-def _fits_columns(report: ParsedDetection) -> bool:
-    """False when any value would be rejected by the ClickHouse columns.
-
-    A producer-valid report can still carry ids beyond UInt32 or a world
-    number beyond UInt16; inserting it would fail the whole batch forever.
+    Feed a ParsedDetection in via from_detection; records outside the
+    columns raise ValidationError, which callers drop like unsupported
+    versions.
     """
-    slots = report.equipment.model_dump().values()
-    ids = (report.reporter_id, report.reported_id, report.region_id, *slots)
-    seconds = report.ts // 1000 if report.ts > 10**10 else report.ts
-    return (
-        all(v is None or 0 <= v <= _UINT32_MAX for v in ids)
-        and 0 <= seconds <= _UINT32_MAX
-        and 0 <= report.world_number <= 2**16 - 1
-        and max(report.manual_detect, report.on_members_world, report.on_pvp_world)
-        <= 2**8 - 1
-        and max(report.x_coord, report.y_coord) <= 2**31 - 1
-        and min(report.x_coord, report.y_coord, report.z_coord) >= -(2**31)
-        and abs(report.equip_ge_value or 0) < 2**63
-    )
+
+    reported_at: int = Field(ge=0, le=2**32 - 1)
+    reporting_id: int = Field(ge=0, le=2**32 - 1)
+    reported_id: int = Field(ge=0, le=2**32 - 1)
+    region_id: int = Field(ge=0, le=2**32 - 1)
+    x: int = Field(ge=-(2**31), le=2**31 - 1)
+    y: int = Field(ge=-(2**31), le=2**31 - 1)
+    z: int = Field(ge=-(2**31), le=2**31 - 1)
+    world_number: int = Field(ge=0, le=2**16 - 1)
+    on_members_world: int = Field(ge=0, le=2**8 - 1)
+    on_pvp_world: int = Field(ge=0, le=2**8 - 1)
+    manual_detect: int = Field(ge=0, le=2**8 - 1)
+    equip_head_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_amulet_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_torso_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_legs_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_boots_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_cape_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_hands_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_weapon_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_shield_id: int | None = Field(None, ge=0, le=2**32 - 1)
+    equip_ge_value: int | None = Field(None, ge=-(2**63), le=2**63 - 1)
+
+    @classmethod
+    def from_detection(cls, report: ParsedDetection) -> "ReportEvent":
+        equipment = report.equipment
+        return cls(
+            # producers send epoch ms or s; > 10**10 can only be ms
+            reported_at=report.ts // 1000 if report.ts > 10**10 else report.ts,
+            reporting_id=report.reporter_id,
+            reported_id=report.reported_id,
+            region_id=report.region_id,
+            x=report.x_coord,
+            y=report.y_coord,
+            # the archive maps out-of-range floors (plugin floor ids) to 0
+            z=report.z_coord if report.z_coord <= 3 else 0,
+            world_number=report.world_number,
+            on_members_world=report.on_members_world,
+            on_pvp_world=report.on_pvp_world,
+            manual_detect=report.manual_detect,
+            equip_head_id=equipment.equip_head_id,
+            equip_amulet_id=equipment.equip_amulet_id,
+            equip_torso_id=equipment.equip_torso_id,
+            equip_legs_id=equipment.equip_legs_id,
+            equip_boots_id=equipment.equip_boots_id,
+            equip_cape_id=equipment.equip_cape_id,
+            equip_hands_id=equipment.equip_hands_id,
+            equip_weapon_id=equipment.equip_weapon_id,
+            equip_shield_id=equipment.equip_shield_id,
+            equip_ge_value=report.equip_ge_value,
+        )
 
 
 def encode_report(report: ParsedDetection) -> bytes | None:
     """Encode a parsed detection as one analytics.report_events JSONEachRow.
 
-    Returns None for records whose values exceed their columns; callers
-    drop them the same way as unsupported versions.
+    Returns None for records outside the ClickHouse columns; callers drop
+    them the same way as unsupported versions.
     """
-    if not _fits_columns(report):
+    try:
+        event = ReportEvent.from_detection(report)
+    except ValidationError:
         return None
-    return orjson.dumps(
-        {
-            # producers send epoch ms or s; > 10**10 can only be ms
-            "reported_at": report.ts // 1000 if report.ts > 10**10 else report.ts,
-            "reporting_id": report.reporter_id,
-            "reported_id": report.reported_id,
-            "region_id": report.region_id,
-            "x": report.x_coord,
-            "y": report.y_coord,
-            # the archive maps out-of-range floors (plugin floor ids) to 0
-            "z": report.z_coord if report.z_coord <= 3 else 0,
-            "world_number": report.world_number,
-            "on_members_world": report.on_members_world,
-            "on_pvp_world": report.on_pvp_world,
-            "manual_detect": report.manual_detect,
-            "equip_ge_value": report.equip_ge_value,
-            **report.equipment.model_dump(),
-        }
-    )
+    return orjson.dumps(event.model_dump())
 
 
 async def insert_report_events(
