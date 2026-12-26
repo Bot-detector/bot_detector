@@ -41,8 +41,9 @@ docker compose -f docker-compose-dev.yml up -d --wait clickhouse
 
 The `worker_report_clickhouse` service consumes `reports.to_insert` using
 group `report_clickhouse_worker`. On first use it starts at the earliest
-retained offset. The MySQL consumer has independent offsets. These commands
-avoid the development seeder, which resets topics.
+retained offset. The MySQL consumer has independent offsets. A full Compose
+startup runs the seeder, which resets topics; the ClickHouse worker simply
+re-ingests from its own offsets.
 
 ```sh
 docker compose -f docker-compose-dev.yml up -d --wait kafka

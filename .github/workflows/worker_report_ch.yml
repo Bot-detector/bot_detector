@@ -49,8 +49,9 @@ jobs:
           persist-credentials: false
       - name: Check the ClickHouse worker command before publishing
         run: |
-          grep -qw worker_report_clickhouse worker-report-ch/deployment.yaml || {
-            echo "::error::Set up worker-report-ch/deployment.yaml with the worker_report_clickhouse command first"
+          grep -qE 'command:.*worker_report_clickhouse' \
+            worker-report-ch/deployment.yaml || {
+            echo "::error::Set worker-report-ch/deployment.yaml container command to worker_report_clickhouse first"
             exit 1
           }
 
