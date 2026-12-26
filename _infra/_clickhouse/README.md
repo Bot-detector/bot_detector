@@ -42,8 +42,9 @@ docker compose -f docker-compose-dev.yml up -d --wait clickhouse
 The `worker_report_clickhouse` service consumes `reports.to_insert` using
 group `report_clickhouse_worker`. On first use it starts at the earliest
 retained offset. The MySQL consumer has independent offsets. The commands
-below do not run the development seeder, which resets topics. If the worker
-starts before a topic exists, Compose restarts it until the topic appears.
+below do not run the development seeder, which resets topics. Create the
+topic before starting the worker: the broker auto-creates missing topics
+with 3 partitions, and `--if-not-exists` does not fix that afterwards.
 
 ```sh
 docker compose -f docker-compose-dev.yml up -d --wait kafka

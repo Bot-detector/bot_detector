@@ -41,6 +41,10 @@ jobs:
   check_deployment:
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'
     runs-on: [self-hosted, hetzner]
+    container:
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -54,13 +58,13 @@ jobs:
 
           with open("worker-report-ch/deployment.yaml") as f:
               manifest = yaml.safe_load(f)
-          commands = [
-              " ".join(container.get("command") or [])
-              for container in manifest["spec"]["template"]["spec"]["containers"]
-          ]
-          assert "worker_report_clickhouse" in commands, (
-              "Set the worker-report-ch/deployment.yaml container command to "
-              "worker_report_clickhouse first"
+          # _deploy.yml replaces containers[0].image; validate that container
+          command = manifest["spec"]["template"]["spec"]["containers"][0].get(
+              "command"
+          )
+          assert command == ["worker_report_clickhouse"], (
+              "worker-report-ch/deployment.yaml containers[0].command must be "
+              "['worker_report_clickhouse']"
           )
           EOF
 

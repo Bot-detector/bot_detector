@@ -105,6 +105,7 @@ def test_encode_drops_out_of_range_scalars(
         ("world_number", 2**16 - 1),
         ("x_coord", 2**31 - 1),
         ("equip_ge_value", -(2**63) + 1),
+        ("equip_ge_value", 2**63 - 1),
         ("ts", 2**32 - 1),
     ],
 )
