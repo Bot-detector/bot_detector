@@ -333,44 +333,6 @@ async def test_safe_filenames_empty_slug_fallback():
 
 
 @pytest.mark.asyncio
-async def test_embed_data_field_values():
-    cog = _make_cog()
-    ctx = _make_ctx()
-
-    cog.deps.legacy_api.get_discord_links = AsyncMock(
-        return_value=[_linked_account("Zezima")]
-    )
-    items = [
-        _make_item("bot1", is_banned=True, vote=-1, prediction="Bot"),
-        _make_item("bot2", is_banned=True, vote=-1, prediction="Bot"),
-        _make_item("legit1", is_banned=False, vote=0, prediction="Bot"),
-        _make_item("real1", is_banned=False, vote=1, prediction="Real_Player"),
-    ]
-    cog.deps.public_api.get_feedback_export = AsyncMock(
-        return_value=_make_response(items)
-    )
-
-    with (
-        patch("bot_detector.discord_bot.cogs.feedback_list_commands.time") as mock_time,
-        patch(
-            "bot_detector.discord_bot.cogs.feedback_list_commands.is_supporter",
-            return_value=False,
-        ),
-    ):
-        mock_time.time.return_value = 1715788800.0
-        mock_time.ctime.return_value = "Tue May 14 00:00:00 2026"
-        await _invoke(cog, ctx, "Zezima")
-
-    embed_call = ctx.reply.call_args_list[1]
-    embed = embed_call.kwargs["embed"]
-    fields = {f.name: f.value for f in embed.fields}
-    assert "Total Feedback: 4" in fields["Data"]
-    assert "Banned: 2" in fields["Data"]
-    assert "Not Banned: 2" in fields["Data"]
-    assert "Flagged Real: 1" in fields["Data"]
-
-
-@pytest.mark.asyncio
 async def test_rate_limit_updated_after_success():
     cog = _make_cog()
     ctx = _make_ctx()

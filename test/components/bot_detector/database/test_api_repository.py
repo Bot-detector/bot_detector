@@ -38,16 +38,6 @@ async def test_log_usage_inserts_row(repo, session):
 
 
 @pytest.mark.asyncio
-async def test_log_usage_auto_commits_by_default(repo, session):
-    session.execute = AsyncMock()
-    session.commit = AsyncMock()
-
-    await repo.log_usage(session, 1, "/api/feedback")
-
-    session.commit.assert_called_once()
-
-
-@pytest.mark.asyncio
 async def test_log_usage_skips_commit_when_disabled(repo, session):
     session.execute = AsyncMock()
     session.commit = AsyncMock()

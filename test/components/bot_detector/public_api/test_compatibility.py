@@ -146,16 +146,16 @@ def test_public_base_url():
     assert PublicApiClient.DEFAULT_BASE_URL == "https://api.prd.osrsbotdetector.com"
 
 
-ALIAS_METHODS = {
-    "get_discord_player",
-    "post_discord_code",
-    "get_discord_links",
-    "get_heatmap_region",
+ALIAS_TARGETS = {
+    "get_discord_player": ("get_discord_verification_status", ("some_player",)),
+    "post_discord_code": ("post_verification_request", ("12345", "some_player", 1234)),
+    "get_discord_links": ("get_linked_accounts", ("12345",)),
+    "get_heatmap_region": ("get_region", ("some_region",)),
 }
 
 
 @pytest.mark.parametrize(
-    "method_name", [m for m in LEGACY_API_METHODS if m not in ALIAS_METHODS]
+    "method_name", [m for m in LEGACY_API_METHODS if m not in ALIAS_TARGETS]
 )
 def test_legacy_methods_use_base_url(method_name: str):
     method = getattr(LegacyApiClient, method_name)
@@ -165,28 +165,17 @@ def test_legacy_methods_use_base_url(method_name: str):
     )
 
 
-def test_aliases_delegate():
+@pytest.mark.parametrize(("alias", "target_args"), list(ALIAS_TARGETS.items()))
+@pytest.mark.asyncio
+async def test_aliases_delegate_to_target(
+    alias: str, target_args: tuple[str, tuple[str | int, ...]]
+) -> None:
     client = _make_legacy_client()
-    assert (
-        client.get_discord_player.__wrapped__
-        if hasattr(client.get_discord_player, "__wrapped__")
-        else True
-    )
-    assert (
-        client.post_discord_code.__wrapped__
-        if hasattr(client.post_discord_code, "__wrapped__")
-        else True
-    )
-    assert (
-        client.get_discord_links.__wrapped__
-        if hasattr(client.get_discord_links, "__wrapped__")
-        else True
-    )
-    assert (
-        client.get_heatmap_region.__wrapped__
-        if hasattr(client.get_heatmap_region, "__wrapped__")
-        else True
-    )
+    target, args = target_args
+    delegate = AsyncMock(return_value={})
+    setattr(client, target, delegate)
+    assert await getattr(client, alias)(*args) == {}
+    delegate.assert_awaited_once()
 
 
 def test_exports_from_init():

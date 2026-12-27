@@ -1,14 +1,15 @@
-"""Unit tests for produce_with_retry.
-
-The retry contract: put until success, exponential backoff between
-attempts, None on success, the last error wrapped in an Exception on
-exhaustion.
-"""
-
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
+from bot_detector.hiscore_scraper.player_outcomes import service
 from bot_detector.hiscore_scraper.player_outcomes.service import produce_with_retry
+
+
+@pytest.fixture(autouse=True)
+def sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    timer = AsyncMock()
+    monkeypatch.setattr(service.asyncio, "sleep", timer)
+    return timer
 
 
 def _producer(put_results: list[Exception | None]) -> AsyncMock:
@@ -35,17 +36,7 @@ async def test_returns_none_on_first_success():
 
 
 @pytest.mark.asyncio
-async def test_retries_until_success():
-    producer = _producer([Exception("kafka down"), None])
-
-    error = await produce_with_retry(producer, lambda: object(), label="test")
-
-    assert error is None
-    assert producer.put.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_exhaustion_wraps_last_error():
+async def test_exhaustion_wraps_last_error(sleep: AsyncMock) -> None:
     producer = _producer([Exception("kafka down")] * 3)
 
     error = await produce_with_retry(producer, lambda: object(), label="test")
@@ -54,6 +45,7 @@ async def test_exhaustion_wraps_last_error():
     assert "after 3 attempts" in str(error)
     assert "kafka down" in str(error)
     assert producer.put.await_count == 3
+    assert sleep.await_args_list[:2] == [call(2), call(4)]
 
 
 @pytest.mark.asyncio
@@ -69,7 +61,7 @@ async def test_custom_max_retries():
 
 
 @pytest.mark.asyncio
-async def test_builds_message_each_attempt():
+async def test_retries_with_fresh_message(sleep: AsyncMock) -> None:
     builds: list[object] = []
 
     def build() -> object:
@@ -78,7 +70,11 @@ async def test_builds_message_each_attempt():
         return message
 
     producer = _producer([Exception("kafka down"), None])
-    await produce_with_retry(producer, build, label="test")
+    error = await produce_with_retry(producer, build, label="test")
+
+    assert error is None
+    assert producer.put.await_count == 2
+    sleep.assert_awaited_once_with(2)
 
     assert len(builds) == 2
     # each attempt produces a freshly built message
