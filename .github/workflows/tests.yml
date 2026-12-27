@@ -1,0 +1,27 @@
+name: Affected tests
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, sim]
+    runs-on: [self-hosted, "hetzner"]
+    container:
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: uv run --locked python .github/scripts/affected_tests.py "$BEFORE" --${{ matrix.suite }}
+        env:
+          BEFORE: ${{ github.event.before }}

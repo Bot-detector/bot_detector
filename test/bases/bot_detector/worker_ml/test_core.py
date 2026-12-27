@@ -47,10 +47,6 @@ def scraped_batch() -> list[ScrapedStruct]:
     ]
 
 
-def test_sample():
-    assert core is not None
-
-
 def test_transform_scraped_struct_maps_jagex_activity_names(
     scraped_batch: list[ScrapedStruct],
 ) -> None:

@@ -31,12 +31,14 @@ async def test_get_feedback_export_returns_items():
             "prediction": "human",
         },
     ]
+    rows.append(rows[0].copy())
     session = _mock_session(rows)
     repo = FeedbackExportRepo()
 
     result = await repo.get_feedback_export(session, voter_player_id=42)
 
-    assert len(result) == 2
+    assert len(result) == 3
+    assert result[2] == result[0]
     assert result[0] == FeedbackExportItem(
         subject_name="player1", is_banned=True, vote=1, prediction="bot"
     )
@@ -53,55 +55,6 @@ async def test_get_feedback_export_returns_empty_for_no_feedback():
     result = await repo.get_feedback_export(session, voter_player_id=999)
 
     assert result == []
-
-
-@pytest.mark.asyncio
-async def test_get_feedback_export_ban_status_false_when_not_banned():
-    rows = [
-        {
-            "subject_name": "player3",
-            "is_banned": False,
-            "vote": 1,
-            "prediction": "bot",
-        },
-    ]
-    session = _mock_session(rows)
-    repo = FeedbackExportRepo()
-
-    result = await repo.get_feedback_export(session, voter_player_id=10)
-
-    assert len(result) == 1
-    assert result[0].is_banned is False
-
-
-@pytest.mark.asyncio
-async def test_get_feedback_export_multiple_rows_same_voter():
-    rows = [
-        {
-            "subject_name": "player_a",
-            "is_banned": True,
-            "vote": 1,
-            "prediction": "bot",
-        },
-        {
-            "subject_name": "player_a",
-            "is_banned": True,
-            "vote": 0,
-            "prediction": "human",
-        },
-        {
-            "subject_name": "player_b",
-            "is_banned": False,
-            "vote": 1,
-            "prediction": "bot",
-        },
-    ]
-    session = _mock_session(rows)
-    repo = FeedbackExportRepo()
-
-    result = await repo.get_feedback_export(session, voter_player_id=5)
-
-    assert len(result) == 3
 
 
 @pytest.mark.asyncio

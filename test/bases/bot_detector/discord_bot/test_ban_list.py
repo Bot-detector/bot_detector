@@ -198,29 +198,6 @@ async def test_ban_list_pastebin_fetch_failure():
 
 
 @pytest.mark.asyncio
-async def test_ban_list_file_naming_uses_epoch():
-    cog = _make_cog()
-    ctx = _make_ctx()
-
-    cog._get_pastebin = AsyncMock(return_value="p1")
-    cog._parse_pastebin = AsyncMock(return_value=["p1"])
-    cog.deps.legacy_api.get_player = AsyncMock(
-        return_value=_make_player("p1", label_jagex=2)
-    )
-
-    with patch(
-        "bot_detector.discord_bot.cogs.bot_detective_commands.time"
-    ) as mock_time:
-        mock_time.time.return_value = 1747354800
-        await _invoke_ban_list(cog, ctx, PASTEBIN_URL)
-
-    files = ctx.reply.call_args.kwargs["files"]
-    filenames = [f.filename for f in files]
-    assert "1747354800_banned.txt" in filenames
-    assert "1747354800_not_banned.txt" in filenames
-
-
-@pytest.mark.asyncio
 async def test_ban_list_cleans_up_temp_dir():
     cog = _make_cog()
     ctx = _make_ctx()

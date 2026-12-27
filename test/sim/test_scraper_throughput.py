@@ -46,6 +46,7 @@ _CRAWL_MEAN_S = 0.545 * _MEAN_NF_S + 0.02 * _MEAN_ERROR_S + 0.435 * _MEAN_SUCCES
 _SPRINT_MEAN_S = 0.98 * _MEAN_SUCCESS_S + 0.02 * _MEAN_ERROR_S
 
 
+@pytest.mark.load
 def test_batched_commit_takes_commit_rtt_off_the_critical_path():
     card = run()  # crawl mix, 5ms commit RTT
     print(card.summary())
@@ -70,6 +71,7 @@ def test_batched_commit_takes_commit_rtt_off_the_critical_path():
     assert card.throughput_s == pytest.approx(card.fetchers / _CRAWL_MEAN_S, rel=0.15)
 
 
+@pytest.mark.load
 def test_consistency_counts():
     card = run()  # same cached default run (crawl mix)
 
@@ -103,6 +105,7 @@ def test_consistency_counts():
     assert card.backlog < card.feed_produced
 
 
+@pytest.mark.load
 def test_fetch_latency_distribution_matches_prod_calibration():
     card = run()  # same cached default run
     nf = card.latency["not_found"]
@@ -130,6 +133,7 @@ def test_fetch_latency_distribution_matches_prod_calibration():
     assert card.degradation_episodes == 0
 
 
+@pytest.mark.load
 def test_partitions_stay_balanced():
     card = run()  # same cached default run
     mean_p = sum(card.per_partition_consumed) / card.partitions
@@ -144,6 +148,7 @@ def test_partitions_stay_balanced():
     )
 
 
+@pytest.mark.load
 def test_rate_limit_caps_the_pool_when_proxies_are_scarce():
     card = run(duration_s=120.0, proxies=8, not_found_pct=0.0)
     print(card.summary())
@@ -159,6 +164,7 @@ def test_rate_limit_caps_the_pool_when_proxies_are_scarce():
     assert card.stages["rate_limit"].share_pct > 30.0
 
 
+@pytest.mark.load
 def test_single_connection_no_longer_serializes_the_pipeline():
     card = run(
         duration_s=120.0,
@@ -174,6 +180,7 @@ def test_single_connection_no_longer_serializes_the_pipeline():
     assert card.throughput_s == pytest.approx(card.fetchers / _SPRINT_MEAN_S, rel=0.15)
 
 
+@pytest.mark.load
 def test_outcome_mix_is_neutral_for_the_pool_cap():
     crawl = run(
         duration_s=120.0,
@@ -203,6 +210,7 @@ def test_outcome_mix_is_neutral_for_the_pool_cap():
     assert 0.85 < ratio < 1.05
 
 
+@pytest.mark.load
 def test_dropping_null_fields_shrinks_messages_not_throughput():
     full = run(
         duration_s=90.0,
@@ -236,6 +244,7 @@ def test_dropping_null_fields_shrinks_messages_not_throughput():
     assert full.kafka_fetch_failures == 0 and slim.kafka_fetch_failures == 0
 
 
+@pytest.mark.load
 def test_starved_feed_paces_the_pipeline():
     card = run(
         duration_s=90.0,

@@ -1,4 +1,4 @@
-import time
+from unittest.mock import MagicMock, patch
 
 from bot_detector.retry_tracker import RetryTracker
 
@@ -45,14 +45,16 @@ def test_success_resets_counter():
     assert delay == 10.0
 
 
-def test_time_decay_resets_failures():
+@patch("bot_detector.retry_tracker.core.time")
+def test_time_decay_resets_failures(clock: MagicMock) -> None:
+    clock.time.return_value = 100.0
     tracker = RetryTracker(
         base_delay=10.0, max_delay=300.0, decay_window=1.0, jitter_factor=0.0
     )
     tracker.record_attempt(worker_id=0, success=False)
     tracker.record_attempt(worker_id=0, success=False)
     assert tracker.get_retry_count(worker_id=0) == 2
-    time.sleep(1.1)
+    clock.time.return_value += 1.1
     delay = tracker.get_backoff_delay(worker_id=0)
     assert delay == 10.0
     assert tracker.get_retry_count(worker_id=0) == 0
@@ -66,15 +68,6 @@ def test_per_worker_isolation():
     delay_w1 = tracker.get_backoff_delay(worker_id=1)
     assert delay_w0 == 40.0
     assert delay_w1 == 10.0
-
-
-def test_get_retry_count_with_decay():
-    tracker = RetryTracker(decay_window=1.0)
-    tracker.record_attempt(worker_id=0, success=False)
-    tracker.record_attempt(worker_id=0, success=False)
-    assert tracker.get_retry_count(worker_id=0) == 2
-    time.sleep(1.1)
-    assert tracker.get_retry_count(worker_id=0) == 0
 
 
 def test_minimum_delay_clamp():

@@ -4,13 +4,6 @@ on:
   schedule:
     # nightly at 04:00 UTC
     - cron: "0 4 * * *"
-  push:
-    branches: [develop]
-    paths:
-      - "test/sim/**"
-      - "dst/**"
-      - "components/**"
-      - "bases/**"
   workflow_dispatch:
 
 jobs:

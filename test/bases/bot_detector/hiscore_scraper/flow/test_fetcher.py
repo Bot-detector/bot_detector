@@ -323,13 +323,20 @@ async def test_fetch_transient_error_emits_warning_wide_event(
 ):
     runtime, _manager = _runtime(monkeypatch, ["user@proxy-1:1080"])
     monkeypatch.setattr(fetcher, "record_failure", MagicMock(return_value=1.5))
+    # Yield once so the event poll can progress during backoff.
+    real_sleep = fetcher.asyncio.sleep
+
+    async def _instant_sleep(seconds: float) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(fetcher.asyncio, "sleep", _instant_sleep)
     results_queue = _fetch_one(
         monkeypatch, runtime, (None, _gateway_error("ladymicker"))
     )
 
     with caplog.at_level(logging.INFO, logger=FETCHER_LOGGER):
         await _first_result(results_queue)
-        # emit happens in the finally, after the full backoff sleep
+        # emit happens in the loop's finally, after the backoff sleep
         await _wait_for_event(caplog, timeout=3.0)
         _cancel_fetchers()
 
