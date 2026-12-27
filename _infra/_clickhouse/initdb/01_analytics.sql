@@ -1,5 +1,11 @@
+-- Dev DDL for analytics.report_events; keep in sync with
+-- database/clickhouse/reports.sql in bot-detector-k8s.
+-- Runs once on first container start (docker-entrypoint-initdb.d).
+
 CREATE DATABASE IF NOT EXISTS analytics;
 
+-- Plain MergeTree, not ReplacingMergeTree: Kafka redelivery duplicates are
+-- acceptable; dedupe at query time via uniqExact/argMax.
 CREATE TABLE IF NOT EXISTS analytics.report_events
 (
     ingested_at DateTime MATERIALIZED now(),
@@ -10,7 +16,6 @@ CREATE TABLE IF NOT EXISTS analytics.report_events
     x                Int32,
     y                Int32,
     z                Int32,
-    plane            UInt8,
     world_number     UInt16,
     on_members_world UInt8,
     on_pvp_world     UInt8,

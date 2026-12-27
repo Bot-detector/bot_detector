@@ -497,3 +497,63 @@ async def test_consumer_commit_propagates_error_value():
     result = await adapter.commit()
 
     assert result is commit_error
+
+
+@pytest.mark.asyncio
+async def test_consumer_get_many_eager_flush_returns_after_first_poll():
+    config = KafkaConfig(
+        topic="players",
+        bootstrap_servers="localhost:9092",
+        consumer=True,
+        producer=False,
+        consumer_config=KafkaConsumerConfig(
+            group_id="group", consume_timeout_ms=100, eager_flush=True
+        ),
+        producer_config=None,
+    )
+    adapter = AIOKafkaConsumerAdapter(PlayerScraped, config)
+
+    fake_record_one = AsyncMock()
+    fake_record_one.value = {"id": 1, "username": "Alice", "score": 100}
+    fake_record_two = AsyncMock()
+    fake_record_two.value = {"id": 2, "username": "Bob", "score": 200}
+
+    adapter.consumer = AsyncMock()
+    adapter.consumer.getmany = AsyncMock(
+        return_value={0: [fake_record_one, fake_record_two]}
+    )
+
+    # eager flush returns whatever the first window polled, even though the
+    # batch of 100 is far from full
+    result = await adapter.get_many(100)
+
+    assert not isinstance(result, Exception)
+    assert [item.username for item in result] == ["Alice", "Bob"]
+    assert adapter.consumer.getmany.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_consumer_get_many_eager_flush_empty_poll_returns_without_sleep():
+    config = KafkaConfig(
+        topic="players",
+        bootstrap_servers="localhost:9092",
+        consumer=True,
+        producer=False,
+        consumer_config=KafkaConsumerConfig(
+            group_id="group", consume_timeout_ms=100, eager_flush=True
+        ),
+        producer_config=None,
+    )
+    adapter = AIOKafkaConsumerAdapter(PlayerScraped, config)
+    adapter.consumer = AsyncMock()
+    adapter.consumer.getmany = AsyncMock(return_value={})
+
+    with patch(
+        "bot_detector.event_queue.adapters.kafka.adapter.asyncio.sleep",
+        new=AsyncMock(),
+    ) as mock_sleep:
+        result = await adapter.get_many(1)
+
+    assert result == []
+    assert adapter.consumer.getmany.await_count == 1
+    mock_sleep.assert_not_awaited()

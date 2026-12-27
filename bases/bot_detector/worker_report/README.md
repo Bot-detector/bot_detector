@@ -11,8 +11,6 @@ Consumes report messages from the `reports.to_insert` Kafka topic, transforms th
 │  settings.py│  pydantic-settings (N_WORKERS, MAX_BATCH_SIZE, MAX_INTERVAL_MS)
 ├─────────────┤
 │  worker.py  │  ReportWorker.handle() + insert_batch()
-├─────────────┤
-│ adapter.py  │  transform_report() — struct-to-struct
 └─────────────┘
 ```
 
@@ -31,7 +29,7 @@ main.py
 1. `main()` creates `N_WORKERS` instances of `ReportWorker`, each wired to a `WorkerRunner`.
 2. Each `WorkerRunner` creates a Kafka queue (consumer + producer), starts it, and enters the consume loop.
 3. On each iteration, `WorkerRunner` fetches a batch of `ReportsToInsertStruct` messages from Kafka.
-4. `ReportWorker.handle()` transforms each record via `adapter.transform_report()` (filters out unsupported versions), then calls `insert_batch()`.
+4. `ReportWorker.handle()` keeps only records whose `supported_report()` is not `None` (filters out unsupported versions), then calls `insert_batch()`.
 5. `insert_batch()` writes the parsed detections to MySQL in a single transaction.
 6. On success, `WorkerRunner` commits the Kafka offset.
 7. On failure (e.g. `OperationalError`), `WorkerRunner` requeues the batch and retries.
@@ -44,7 +42,6 @@ sequenceDiagram
     participant WR as WorkerRunner
     participant K as Kafka
     participant W as ReportWorker
-    participant A as adapter.py
     participant DB as MySQL
 
     M->>WR: runner.run() (per worker)
@@ -54,8 +51,7 @@ sequenceDiagram
         K-->>WR: ReportsToInsertStruct[]
         WR->>W: handle(batch)
         loop each record
-            W->>A: transform_report(record)
-            A-->>W: ParsedDetection | None
+            W->>W: record.supported_report()
         end
         alt has valid detections
             W->>DB: insert_batch(parsed)

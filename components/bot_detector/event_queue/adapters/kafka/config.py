@@ -10,6 +10,9 @@ class KafkaConsumerConfig(BaseModel):
     auto_offset_reset: str = "earliest"
     enable_auto_commit: bool = False
     consume_timeout_ms: int = Field(default=5_000, ge=1)
+    # flush after the first poll window instead of holding it open until the
+    # batch is full; for sinks that batch server-side or want low latency
+    eager_flush: bool = False
 
 
 class KafkaProducerConfig(BaseModel):
