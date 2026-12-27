@@ -78,6 +78,7 @@ async def main() -> None:
             group_id="report_clickhouse_worker",
             enable_auto_commit=False,
             consume_timeout_ms=settings.MAX_INTERVAL_MS,
+            eager_flush=True,
         ),
     )
     queue = QueueFactory.create_queue(

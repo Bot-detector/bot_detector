@@ -321,6 +321,9 @@ services:
       BOOTSTRAP_SERVERS: kafka:9092
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_PASSWORD: clickhouse
+      # the worker flushes every poll window (eager_flush); keep the idle
+      # wait short so rows reach ClickHouse within ~100ms
+      MAX_INTERVAL_MS: "100"
     depends_on:
       kafka:
         condition: service_healthy
