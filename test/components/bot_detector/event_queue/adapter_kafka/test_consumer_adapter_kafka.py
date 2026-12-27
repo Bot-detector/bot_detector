@@ -548,7 +548,12 @@ async def test_consumer_get_many_eager_flush_empty_poll_returns_without_sleep():
     adapter.consumer = AsyncMock()
     adapter.consumer.getmany = AsyncMock(return_value={})
 
-    result = await adapter.get_many(1)
+    with patch(
+        "bot_detector.event_queue.adapters.kafka.adapter.asyncio.sleep",
+        new=AsyncMock(),
+    ) as mock_sleep:
+        result = await adapter.get_many(1)
 
     assert result == []
     assert adapter.consumer.getmany.await_count == 1
+    mock_sleep.assert_not_awaited()

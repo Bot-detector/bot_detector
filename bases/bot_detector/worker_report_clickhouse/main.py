@@ -63,6 +63,8 @@ async def consume_batch(
         logger.info("Inserted %d reports into ClickHouse", len(rows))
 
     # A poll containing only rejected records can still advance Kafka offsets.
+    # Idle polls re-commit unchanged offsets (~10/s at MAX_INTERVAL_MS=100);
+    # tolerable next to tracking "position moved" across the adapter boundary.
     error = await queue.commit()
     if error is not None:
         raise error
