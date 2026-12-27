@@ -55,13 +55,15 @@ services:
 
   kafdrop:
     container_name: kafdrop
-    image: obsidiandynamics/kafdrop:latest
+    # pinned by digest (previously :latest); kafdrop 4.3.1 at time of pinning
+    image: obsidiandynamics/kafdrop@sha256:22f63776b5ccea972050ea73adf242b3f5a4403a2537b4413c4cc646d3c788d5
     environment:
       - KAFKA_BROKERCONNECT=kafka:9092
       - JVM_OPTS=-Xms32M -Xmx64M
       - SERVER_SERVLET_CONTEXTPATH=/
     ports:
-      - 9000:9000
+      # dashboard has no auth: bind to host loopback only
+      - 127.0.0.1:9000:9000
     restart: on-failure
     networks:
       - botdetector-network
