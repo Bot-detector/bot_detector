@@ -13,12 +13,13 @@ def test_test_only_and_docs_changes() -> None:
 def test_component_selects_consumers_once() -> None:
     component = Path("test/components/bot_detector/clickhouse")
     worker = Path("test/bases/bot_detector/worker_report_clickhouse")
+    rollup = Path("test/bases/bot_detector/job_heat_rollup")
     assert select(
         [
             Path("components/bot_detector/clickhouse/client.py"),
             *component.glob("test_*.py"),
         ]
-    ) == {component, worker}
+    ) == {component, worker, rollup}
 
 
 def test_firehose_change_selects_dependent_scenarios() -> None:

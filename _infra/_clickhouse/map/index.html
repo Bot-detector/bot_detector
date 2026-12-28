@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Report Map — bot-detector</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+  <style>
+    :root { --bg:#12161c; --surface:#1a2028; --border:#2a3340; --text:#dfe6ee; --muted:#8a94a3; --accent:#d55181; }
+    * { box-sizing:border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, sans-serif; }
+    .layout { display:grid; grid-template-columns:320px 1fr; height:100vh; }
+    .side { background:var(--surface); border-right:1px solid var(--border); padding:14px; overflow-y:auto; }
+    h1 { font-size:15px; margin:0 0 2px; }
+    .sub { color:var(--muted); font-size:12px; margin-bottom:14px; }
+    .field { margin-bottom:12px; }
+    .field > span { display:block; color:var(--muted); font-size:12px; margin-bottom:4px; }
+    .segmented { display:flex; gap:4px; flex-wrap:wrap; }
+    .segmented button { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
+    .segmented button.on { background:#e9e9ee; border-color:#e9e9ee; color:#12161c; }
+    .card-head { display:flex; justify-content:space-between; align-items:center; margin:16px 0 6px; }
+    .card-head h3 { font-size:13px; margin:0; }
+    .hotspot { padding:6px 8px; border:1px solid var(--border); border-radius:6px; margin-bottom:6px; cursor:pointer; }
+    .hotspot:hover { border-color:var(--accent); }
+    .hotspot .num { float:right; font-weight:600; }
+    .hotspot .bar { height:3px; background:var(--accent); border-radius:2px; margin-top:4px; }
+    .hotspot .meta { color:var(--muted); font-size:11px; }
+    .map-wrap { position:relative; }
+    #map { height:100%; background:#0b0e12; }
+    #map.dim .leaflet-tile-pane { filter:brightness(.45) saturate(.7); }
+    .overlay { position:absolute; z-index:1000; background:rgba(18,22,28,.88); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:12px; }
+    #status { top:10px; left:50%; transform:translateX(-50%); }
+    #legend { bottom:14px; left:10px; }
+    #legend .ramp { width:160px; height:10px; border-radius:5px; margin:4px 0 2px; background:linear-gradient(90deg,#5c1238,#7d1d4d,#b0336a,#d55181,#e87ba4,#f4a3c4,#fbd3e3); }
+    #legend .ends { display:flex; justify-content:space-between; width:160px; color:var(--muted); }
+    #coords { bottom:14px; right:10px; font-family:ui-monospace,monospace; }
+    .muted { color:var(--muted); }
+    label.check { display:flex; gap:6px; align-items:center; margin-top:10px; font-size:12px; color:var(--text); cursor:pointer; }
+    label.check input { accent-color:#3f76d6; margin:0; }
+    .filters-head { display:flex; align-items:center; gap:6px; width:100%; margin:16px 0 10px; background:none; border:none; color:var(--text); font:inherit; font-size:13px; font-weight:600; cursor:pointer; padding:0; }
+    .filters-head .caret { display:inline-block; color:var(--muted); transition:transform .15s; }
+    .filters-head.closed .caret { transform:rotate(-90deg); }
+    .filters-body input[type=number], .filters-body select {
+      width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border);
+      border-radius:6px; padding:6px 8px; font:inherit; font-size:12px;
+    }
+    .filters-body input::placeholder { color:var(--muted); }
+    .check-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; }
+    #clear-filters { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; font-size:12px; }
+    #clear-filters:hover { border-color:var(--accent); }
+    .leaflet-container .leaflet-attribution { background:rgba(18,22,28,.8)!important; color:var(--muted)!important; }
+    .leaflet-container .leaflet-attribution a { color:var(--text)!important; }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <aside class="side">
+    <h1>Report Map</h1>
+    <div class="sub">bot-detector · reports on ClickHouse</div>
+    <div class="field"><span>Received in</span><div class="segmented" id="window"></div></div>
+    <div class="field"><span>Plane</span><div class="segmented" id="plane"></div></div>
+    <div class="field"><span>Show</span><div class="segmented" id="mode"></div></div>
+    <div class="field"><span>Heat</span><div class="segmented" id="metric"></div></div>
+    <div class="field"><span>Detail</span><div class="segmented" id="detail"></div></div>
+
+    <button class="filters-head" id="filters-head"><span class="caret">▾</span> Filters</button>
+    <div class="filters-body" id="filters-body">
+      <div class="field"><span>Points cap <span class="muted">(points mode only)</span></span><input type="number" id="f-point-limit" min="100" max="100000" step="1000"></div>
+      <div class="field"><span>Reported player ID</span><input type="number" id="f-reported" placeholder="any" min="0"></div>
+      <div class="field"><span>Reporter ID</span><input type="number" id="f-reporter" placeholder="any" min="0"></div>
+      <div class="field"><span>World</span><input type="number" id="f-world" placeholder="any"></div>
+      <div class="field"><span>World type</span><select id="f-world-type">
+        <option value="any">Any</option>
+        <option value="members">Members</option>
+        <option value="f2p">F2P</option>
+      </select></div>
+      <div class="field"><span>PvP</span><select id="f-pvp">
+        <option value="any">Any</option>
+        <option value="pvp">PvP</option>
+        <option value="nonpvp">Non-PvP</option>
+      </select></div>
+      <label class="check"><input type="checkbox" id="f-manual"> Manual reports only</label>
+      <div class="check-row">
+        <label class="check" style="margin-top:0"><input type="checkbox" id="dim" checked> Dim map</label>
+        <button id="clear-filters">Clear filters</button>
+      </div>
+    </div>
+
+    <div class="card-head"><h3>Hotspots</h3><span class="sub" id="hot-sub"></span></div>
+    <div id="hotspots" class="muted">Loading…</div>
+    <div class="card-head"><h3>Tile detail</h3></div>
+    <div id="detail" class="muted" style="font-size:12px">Zoom to ≥ 2 for per-tile points; click a point to inspect.</div>
+    <div class="card-head"><h3>About</h3></div>
+    <div class="muted" style="font-size:12px">
+      Heat cells come from the <code>analytics.heat_15m</code> /
+      <code>heat_1h</code> / <code>heat_6h</code> / <code>heat_24h</code> slot
+      cascade — <code>ReplacingMergeTree</code> tables promoted by the
+      <code>job_heat_rollup</code> CronJob over
+      <code>analytics.report_events</code>, queried live through this page's
+      <code>/clickhouse/</code> proxy. Tiles: <a class="muted" href="https://github.com/mejrs/layers_osrs" target="_blank" rel="noopener">mejrs/layers_osrs</a>.
+    </div>
+  </aside>
+  <div class="map-wrap">
+    <div id="map"></div>
+    <div class="overlay" id="status">Loading…</div>
+    <div class="overlay" id="legend"></div>
+    <div class="overlay" id="coords"></div>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- state
+
+// 15m reads the 15m rollup; every window rides the cascade, filters fall back to raw.
+const WINDOWS = [['15m', 900], ['1h', 3600], ['6h', 21600], ['24h', 86400], ['7d', 604800], ['30d', 2592000]];
+// the ingest adapter maps out-of-range plugin floors to 0, so z is always 0-3
+const PLANES = [0, 1, 2, 3];
+const hash = new URLSearchParams(location.hash.slice(1));
+// points-mode fetch cap: user-selectable, 100k max (reverse PK scan reads only
+// the newest granules; higher caps = more rows parsed client-side).
+const POINT_LIMIT_DEFAULT = 10000;
+const POINT_LIMIT_MAX = 100000;
+const clampPointLimit = v => Math.max(100, Math.min(POINT_LIMIT_MAX, Math.round(Number(v) || POINT_LIMIT_DEFAULT)));
+const state = {
+  windowSec: (WINDOWS.find(w => w[0] === hash.get('window')) ?? WINDOWS[1])[1],
+  windowLabel: (WINDOWS.find(w => w[0] === hash.get('window')) ?? WINDOWS[1])[0],
+  plane: PLANES.includes(Number(hash.get('plane'))) ? Number(hash.get('plane')) : 0,
+  metric: hash.get('metric') === 'reports' ? 'reports' : 'players',
+  mode: ['auto', 'heat', 'points'].includes(hash.get('mode')) ? hash.get('mode') : 'auto',
+  detail: ['16', '8', '4', '2', '1'].includes(hash.get('detail')) ? hash.get('detail') : 'auto',
+  pointLimit: clampPointLimit(hash.get('plimit') ?? POINT_LIMIT_DEFAULT),
+};
+// numeric-or-null for hash-restored filter values
+const numOrNull = v => {
+  if (v === null || v === '') return null;
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+const filters = {
+  reportedId: numOrNull(hash.get('pid')),
+  reporterId: numOrNull(hash.get('rid')),
+  world: numOrNull(hash.get('world')),
+  worldType: ['members', 'f2p'].includes(hash.get('wt')) ? hash.get('wt') : 'any',
+  pvp: ['pvp', 'nonpvp'].includes(hash.get('pvp')) ? hash.get('pvp') : 'any',
+  manual: hash.get('man') === '1',
+};
+
+// ---------------------------------------------------------------- map
+
+// Game coordinates map straight onto CRS.Simple: lat = y, lng = x, one unit per
+// game tile. Same scheme as production: at zoom 2 each 256px tile is one 64x64
+// mapsquare. (mejrs/layers_osrs — tiles are negated-y indexed: -(1 + tileY).)
+const OsrsTiles = L.TileLayer.extend({
+  getTileUrl(c) {
+    return `https://raw.githubusercontent.com/mejrs/layers_osrs/master/mapsquares/-1/${c.z}/${this.options.plane}_${c.x}_${-(1 + c.y)}.png`;
+  },
+});
+const map = L.map('map', {
+  crs: L.CRS.Simple, minZoom: -4, maxZoom: 6, zoomSnap: 1,
+  center: [Number(hash.get('y') ?? 3350), Number(hash.get('x') ?? 2700)],
+  zoom: Number(hash.get('zoom') ?? -1),
+  attributionControl: true,
+});
+map.attributionControl.setPrefix(false);
+const tiles = new OsrsTiles('', {
+  plane: state.plane, minZoom: -4, maxNativeZoom: 4, maxZoom: 6, noWrap: true,
+  bounds: L.latLngBounds([0, 0], [12800, 6400]),
+  errorTileUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==',
+  attribution: 'Map: <a href="https://github.com/mejrs/layers_osrs" target="_blank">mejrs/layers_osrs</a> · Data: bot-detector reports (ClickHouse)',
+}).addTo(map);
+const heatLayer = L.layerGroup().addTo(map);
+const pointLayer = L.layerGroup().addTo(map);
+const TYPE_COLORS = { members: '#58a6ff', f2p: '#3fb950', pvp: '#f85149' };
+
+const statusEl = document.getElementById('status');
+const legendEl = document.getElementById('legend');
+const coordsEl = document.getElementById('coords');
+const HEAT = ['#5c1238', '#7d1d4d', '#b0336a', '#d55181', '#e87ba4', '#f4a3c4', '#fbd3e3'];
+
+// ---------------------------------------------------------------- controls
+
+function segmented(id, options, current, onChange) {
+  const el = document.getElementById(id);
+  el.innerHTML = options.map(([v, l]) => `<button data-v="${v}" class="${String(current) === String(v) ? 'on' : ''}">${l}</button>`).join('');
+  el.onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    el.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    onChange(b.dataset.v);
+  };
+}
+
+segmented('window', WINDOWS.map(w => [w[0], w[0]]), state.windowLabel, v => {
+  state.windowLabel = v;
+  state.windowSec = WINDOWS.find(w => w[0] === v)[1];
+  writeHash(); refresh();
+});
+segmented('plane', PLANES.map(p => [p, String(p)]), state.plane, v => {
+  state.plane = Number(v);
+  tiles.options.plane = state.plane;
+  tiles.redraw();
+  writeHash(); refresh(); loadHotspots();
+});
+segmented('metric', [['players', 'Unique players'], ['reports', 'Reports']], state.metric, v => {
+  state.metric = v;
+  writeHash(); refresh(); renderLegend();
+});
+segmented('mode', [['auto', 'Auto'], ['heat', 'Heat'], ['points', 'Points']], state.mode, v => {
+  state.mode = v;
+  writeHash(); refresh();
+});
+segmented('detail', [['auto', 'Auto'], ['16', '16×16'], ['8', '8×8'], ['4', '4×4'], ['2', '2×2'], ['1', '1×1']], state.detail, v => {
+  state.detail = v;
+  writeHash(); refresh();
+});
+
+const dimBox = document.getElementById('dim');
+const applyDim = () => document.getElementById('map').classList.toggle('dim', dimBox.checked);
+dimBox.onchange = applyDim;
+applyDim();
+
+// ---------------------------------------------------------------- filters
+
+const filtersHead = document.getElementById('filters-head');
+filtersHead.onclick = () => {
+  const body = document.getElementById('filters-body');
+  const closed = body.style.display === 'none';
+  body.style.display = closed ? '' : 'none';
+  filtersHead.classList.toggle('closed', closed);
+};
+
+// Numeric ids: debounce keystrokes, empty = any (null).
+function bindNumFilter(id, key) {
+  const el = document.getElementById(id);
+  let t = null;
+  el.addEventListener('input', () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const v = el.value.trim();
+      const n = v === '' ? null : Math.floor(Number(v));
+      if (filters[key] === n) return;
+      filters[key] = n !== null && Number.isFinite(n) ? n : null;
+      refresh();
+    }, 400);
+  });
+}
+bindNumFilter('f-reported', 'reportedId');
+bindNumFilter('f-reporter', 'reporterId');
+bindNumFilter('f-world', 'world');
+// restore filter inputs from the URL hash
+document.getElementById('f-reported').value = filters.reportedId ?? '';
+document.getElementById('f-reporter').value = filters.reporterId ?? '';
+document.getElementById('f-world').value = filters.world ?? '';
+document.getElementById('f-world-type').value = filters.worldType;
+document.getElementById('f-pvp').value = filters.pvp;
+document.getElementById('f-manual').checked = filters.manual;
+
+const pointLimitEl = document.getElementById('f-point-limit');
+pointLimitEl.value = state.pointLimit;
+pointLimitEl.onchange = () => {
+  state.pointLimit = clampPointLimit(pointLimitEl.value);
+  pointLimitEl.value = state.pointLimit;
+  refresh();
+};
+
+document.getElementById('f-world-type').onchange = e => { filters.worldType = e.target.value; refresh(); };
+document.getElementById('f-pvp').onchange = e => { filters.pvp = e.target.value; refresh(); };
+document.getElementById('f-manual').onchange = e => { filters.manual = e.target.checked; refresh(); };
+
+document.getElementById('clear-filters').onclick = () => {
+  for (const id of ['f-reported', 'f-reporter', 'f-world']) document.getElementById(id).value = '';
+  document.getElementById('f-world-type').value = 'any';
+  document.getElementById('f-pvp').value = 'any';
+  document.getElementById('f-manual').checked = false;
+  pointLimitEl.value = POINT_LIMIT_DEFAULT;
+  Object.assign(filters, { reportedId: null, reporterId: null, world: null, worldType: 'any', pvp: 'any', manual: false });
+  state.pointLimit = POINT_LIMIT_DEFAULT;
+  refresh();
+};
+
+// any sidebar filter set? rollups can't answer filtered windows, so callers
+// fall back to the raw event scan when this is true.
+const anyFilterActive = () => filters.reportedId !== null || filters.reporterId !== null
+  || filters.world !== null || filters.worldType !== 'any' || filters.pvp !== 'any' || filters.manual;
+
+// WHERE fragment shared by every query; alias like 'r.' when joined.
+function filterSql(alias = '') {
+  const c = [];
+  if (filters.reportedId !== null) c.push(`${alias}reported_id = ${filters.reportedId}`);
+  if (filters.reporterId !== null) c.push(`${alias}reporting_id = ${filters.reporterId}`);
+  if (filters.world !== null) c.push(`${alias}world_number = ${filters.world}`);
+  if (filters.worldType === 'members') c.push(`${alias}on_members_world = 1`);
+  if (filters.worldType === 'f2p') c.push(`${alias}on_members_world = 0`);
+  if (filters.pvp === 'pvp') c.push(`${alias}on_pvp_world = 1`);
+  if (filters.pvp === 'nonpvp') c.push(`${alias}on_pvp_world = 0`);
+  if (filters.manual) c.push(`${alias}manual_detect = 1`);
+  return c.length ? ` AND ${c.join(' AND ')}` : '';
+}
+
+function writeHash() {
+  const c = map.getCenter();
+  const p = new URLSearchParams({ x: Math.round(c.lng), y: Math.round(c.lat), zoom: map.getZoom(), plane: state.plane, window: state.windowLabel });
+  if (state.metric !== 'players') p.set('metric', state.metric);
+  if (state.mode !== 'auto') p.set('mode', state.mode);
+  if (state.detail !== 'auto') p.set('detail', state.detail);
+  if (state.pointLimit !== POINT_LIMIT_DEFAULT) p.set('plimit', state.pointLimit);
+  if (filters.reportedId !== null) p.set('pid', filters.reportedId);
+  if (filters.reporterId !== null) p.set('rid', filters.reporterId);
+  if (filters.world !== null) p.set('world', filters.world);
+  if (filters.worldType !== 'any') p.set('wt', filters.worldType);
+  if (filters.pvp !== 'any') p.set('pvp', filters.pvp);
+  if (filters.manual) p.set('man', '1');
+  history.replaceState(null, '', `#${p}`);
+}
+
+// ---------------------------------------------------------------- clickhouse
+
+// ClickHouse endpoint: same-origin nginx proxy by default (/clickhouse/ on the
+// map service — no hardcoded host port, no CORS). Override for a direct
+// endpoint, e.g. a kubectl port-forward: ?ch=http://localhost:8123&chp=<password>.
+const CH_QS = new URLSearchParams(location.search);
+// a bare host:port would fetch as a relative path; give it a scheme
+const CH_URL = (() => {
+  const ch = CH_QS.get('ch') ?? '/clickhouse/';
+  return /^https?:\/\//.test(ch) || ch.startsWith('/') ? ch : `http://${ch}`;
+})();
+const CH_PASSWORD = CH_QS.get('chp') ?? 'clickhouse';
+
+// Promotion margin (seconds): the job promotes a slot only after it has
+// been closed for this long. Keep it equal to PROMOTION_MARGIN_MINUTES in
+// the job_heat_rollup settings, or the newest map windows read nothing.
+const PROMOTION_MARGIN_SEC = 30 * 60;
+
+async function ch(sql, params = {}) {
+  const fmt = params.default_format ?? 'JSONCompactColumns';
+  const q = new URLSearchParams({ password: CH_PASSWORD, default_format: fmt, ...params });
+  const res = await fetch(`${CH_URL}?${q}`, { method: 'POST', body: sql });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.slice(0, 300));
+  // JSONEachRow is NDJSON (one object per line) — JSON.parse would only consume the
+  // first row and throw "unexpected non-whitespace character after JSON".
+  return fmt === 'JSONEachRow'
+    ? (text.trim() ? text.trim().split('\n').map(l => JSON.parse(l)) : [])
+    : JSON.parse(text);
+}
+
+// heat bins for the current view window; server-side cell binning.
+// Auto: 4x4 tiles per cell at zoom 0 (2x2 at zoom 1, 1x1 from zoom 2 up);
+// a pinned size overrides the zoom-derived one.
+const cellForZoom = z => Math.max(1, Math.min(128, 2 ** (2 - z)));
+const heatCell = () => state.detail === 'auto' ? cellForZoom(map.getZoom()) : Number(state.detail);
+const usePoints = () => state.mode === 'points' || (state.mode === 'auto' && map.getZoom() >= 2);
+// window -> source (cascade: 15m -> 1h -> 6h -> 24h); filters fall back to raw
+// Rollups carry only closed slots. The cutoff is the newest slot end at
+// least PROMOTION_MARGIN_SEC old. Each window reads [cutoff - window, cutoff).
+const WINDOW_SOURCE = {
+  '15m': { tbl: 'heat_15m', slot: 'slot', grainSec: 900 },
+  '1h': { tbl: 'heat_1h', slot: 'slot', grainSec: 3600 },
+  '6h': { tbl: 'heat_6h', slot: 'slot', grainSec: 21600 },
+  '24h': { tbl: 'heat_24h', slot: 'slot', grainSec: 86400 },
+  '7d': { tbl: 'heat_24h', slot: 'slot', grainSec: 86400 },
+  '30d': { tbl: 'heat_24h', slot: 'slot', grainSec: 86400 },
+};
+
+async function refresh() {
+  writeHash();
+  if (usePoints()) { heatLayer.clearLayers(); await refreshPoints(); }
+  else { pointLayer.clearLayers(); await refreshHeat(); }
+  loadHotspots();
+}
+
+async function refreshHeat() {
+  const cell = heatCell();
+  statusEl.textContent = 'Loading heat…';
+  const b = map.getBounds();
+  const rx0 = Math.floor(b.getWest() / 64) - 1, rx1 = Math.ceil(b.getEast() / 64) + 1;
+  const ry0 = Math.floor(b.getSouth() / 64) - 1, ry1 = Math.ceil(b.getNorth() / 64) + 1;
+  const src = WINDOW_SOURCE[state.windowLabel];
+  // rollups only carry z/x/y/reports/players — no filter dimensions. When any
+  // filter is set, fall back to the raw event scan (fast enough: ~1s over 30d).
+  const useRaw = anyFilterActive();
+  const box = useRaw
+    ? `AND intDiv(x, 64) BETWEEN ${rx0} AND ${rx1} AND intDiv(y, 64) BETWEEN ${ry0} AND ${ry1}`
+    : `AND rx BETWEEN ${rx0} AND ${rx1} AND ry BETWEEN ${ry0} AND ${ry1}`;
+  try {
+    let bins;
+    if (useRaw) {
+      bins = await ch(`
+        SELECT intDiv(x, ${cell}), intDiv(y, ${cell}), count(), uniqExact(reported_id)
+        FROM analytics.report_events
+        WHERE reported_at >= now() - toIntervalSecond(${state.windowSec}) AND z = ${state.plane}
+          ${filterSql()} ${box}
+        GROUP BY intDiv(x, ${cell}), intDiv(y, ${cell})`);
+    } else {
+      bins = await ch(`
+        SELECT intDiv(x, ${cell}), intDiv(y, ${cell}),
+               sum(reports), uniqExactMerge(players)
+        FROM analytics.${src.tbl} FINAL
+        WHERE ${src.slot} >= toStartOfInterval(now() - toIntervalSecond(${PROMOTION_MARGIN_SEC}), INTERVAL ${src.grainSec} SECOND) - toIntervalSecond(${state.windowSec})
+          AND ${src.slot} < toStartOfInterval(now() - toIntervalSecond(${PROMOTION_MARGIN_SEC}), INTERVAL ${src.grainSec} SECOND)
+          AND z = ${state.plane}
+          ${box}
+        GROUP BY intDiv(x, ${cell}), intDiv(y, ${cell})`);
+    }
+    renderBins(bins, cell);
+  } catch (e) {
+    statusEl.innerHTML = `<span style="color:#ff8a9b">CH error: ${String(e.message).replace(/</g, '&lt;')}</span>`;
+  }
+}
+
+async function refreshPoints() {
+  statusEl.textContent = 'Loading points…';
+  try {
+    const b = map.getBounds();
+    const wx = (b.getEast() - b.getWest()) * 0.35, wy = (b.getNorth() - b.getSouth()) * 0.35;
+    const x0 = Math.floor(b.getWest() - wx), y0 = Math.floor(b.getSouth() - wy);
+    const x1 = Math.ceil(b.getEast() + wx), y1 = Math.ceil(b.getNorth() + wy);
+    // newest-N raw reports via reverse PK scan (cap = Points cap, default 10k) —
+    // reads only the newest granules instead of aggregating the whole window;
+    // tiles are grouped client-side.
+    const rows = await ch(`
+      SELECT x, y, reported_id, world_number, on_members_world, on_pvp_world, manual_detect, reported_at
+      FROM analytics.report_events
+      WHERE reported_at >= now() - toIntervalSecond(${state.windowSec}) AND z = ${state.plane}
+        ${filterSql()}
+        AND x BETWEEN ${x0} AND ${x1} AND y BETWEEN ${y0} AND ${y1}
+      ORDER BY reported_at DESC
+      LIMIT ${state.pointLimit}`, { default_format: 'JSONEachRow' });
+    const groups = new Map();   // `${x},${y}` -> { x, y, rows: [...] }, insertion order = newest-first
+    for (const r of rows) {
+      const key = `${r.x},${r.y}`;
+      const g = groups.get(key);
+      if (g) g.rows.push(r);
+      else groups.set(key, { x: r.x, y: r.y, rows: [r] });
+    }
+    renderPoints(groups);
+  } catch (e) {
+    statusEl.innerHTML = `<span style="color:#ff8a9b">CH error: ${String(e.message).replace(/</g, '&lt;')}</span>`;
+  }
+}
+
+function renderPoints(groups) {
+  pointLayer.clearLayers();
+  const zoom = map.getZoom();
+  const base = zoom >= 4 ? 6 : 4.5;
+  let tiles = 0, fetched = 0;
+  for (const { x, y, rows } of groups.values()) {
+    const n = rows.length;
+    tiles++;
+    fetched += n;
+    const seen = new Set();
+    let uniqueCount = 0, hasPvp = false, hasMembers = false;
+    for (const r of rows) {
+      if (!seen.has(r.reported_id)) { seen.add(r.reported_id); uniqueCount++; }
+      if (r.on_pvp_world === 1) hasPvp = true;
+      if (r.on_members_world === 1) hasMembers = true;
+    }
+    const fill = hasPvp ? TYPE_COLORS.pvp : hasMembers ? TYPE_COLORS.members : TYPE_COLORS.f2p;
+    L.circleMarker([y + 0.5, x + 0.5], {
+      radius: base + Math.min(6, Math.sqrt(n - 1) * 1.5),
+      color: '#12161c', weight: 1.5, fillColor: fill, fillOpacity: 0.95,
+    })
+      .bindTooltip(`${n} report${n > 1 ? 's' : ''} on (${x}, ${y}) · ${uniqueCount} unique`)
+      .on('click', () => tileDetail(x, y))
+      .addTo(pointLayer);
+  }
+  statusEl.innerHTML = tiles
+    ? `${tiles.toLocaleString()} tiles in view · ${fetched.toLocaleString()}/${state.pointLimit.toLocaleString()} points · last ${state.windowLabel}${anyFilterActive() ? ' · filtered' : ''}`
+    : `No reports on plane ${state.plane} in the last ${state.windowLabel}`;
+  renderLegend();
+}
+
+async function tileDetail(x, y) {
+  const el = document.getElementById('detail');
+  el.innerHTML = 'Loading…';
+  try {
+    const rows = await ch(`
+      SELECT reported_id, reporting_id, world_number, on_members_world, on_pvp_world, manual_detect, reported_at
+      FROM analytics.report_events
+      WHERE z = ${state.plane} AND x = ${x} AND y = ${y}
+        AND reported_at >= now() - toIntervalSecond(${state.windowSec})${filterSql()}
+      ORDER BY reported_at DESC LIMIT 20`, { default_format: 'JSONEachRow' });
+    el.innerHTML = rows.length
+      ? `<div style="margin-bottom:4px"><b>${rows.length}</b> latest on (${x}, ${y})</div>` +
+        rows.map(r => `<div style="font-family:ui-monospace,monospace">pid ${r.reported_id} · w${r.world_number}${r.on_members_world ? ' M' : ''}${r.on_pvp_world ? ' PvP' : ''}${r.manual_detect ? ' manual' : ''} · ${String(r.reported_at).slice(5, 16)}</div>`).join('')
+      : `No reports on (${x}, ${y}) in the last ${state.windowLabel}.`;
+  } catch (e) {
+    el.textContent = String(e.message);
+  }
+}
+
+function renderBins(bins, cell) {
+  heatLayer.clearLayers();
+  // an empty GROUP BY result is [] (zero columns, not four empty ones) — e.g.
+  // rollups not refreshed yet — show the empty state instead of throwing
+  if (!bins.length) {
+    statusEl.textContent = `No reports on plane ${state.plane} in the last ${state.windowLabel}`;
+    renderLegend();
+    return;
+  }
+  // JSONCompactColumns is column-major: [xs[], ys[], reports[], players[]]
+  const [bxs, bys, repCol, plCol] = bins;
+  const metricCol = state.metric === 'players' ? plCol : repCol;
+  const max = Math.max(1, ...metricCol);
+  const logMax = Math.log(1 + max);
+  let total = 0;
+  for (let i = 0; i < bxs.length; i++) {
+    const bx = bxs[i], by = bys[i];
+    const reports = repCol[i], players = plCol[i];
+    const n = state.metric === 'players' ? players : reports;
+    total += reports;
+    const t = Math.log(1 + n) / logMax;
+    L.rectangle([[by * cell, bx * cell], [(by + 1) * cell, (bx + 1) * cell]], {
+      stroke: false,
+      fillColor: HEAT[Math.min(HEAT.length - 1, Math.floor(t * HEAT.length))],
+      fillOpacity: 0.45 + 0.5 * t,
+      interactive: true,
+    }).on('click', e => {
+      const z = Math.min(map.getZoom() + 2, 2);
+      map.setView(e.latlng, z);
+    }).addTo(heatLayer);
+  }
+  const unit = state.metric === 'players' ? 'unique players' : 'reports';
+  statusEl.textContent = bxs.length
+    ? `${bxs.length} cells of ${cell}×${cell} · max ${max.toLocaleString()} ${unit} per cell · ${total.toLocaleString()} reports in ${state.windowLabel}${anyFilterActive() ? ' · filtered' : ''}`
+    : `No reports on plane ${state.plane} in the last ${state.windowLabel}${anyFilterActive() ? ' (filtered)' : ''}`;
+  renderLegend(max);
+}
+
+function renderLegend(max = 1) {
+  if (usePoints()) {
+    legendEl.innerHTML = '<div>Reports per tile · colour = world type</div>'
+      + `<div class="row" style="display:flex;gap:8px;margin-top:4px">`
+      + `<span style="color:${TYPE_COLORS.members}">■</span><span class="muted">Members</span>`
+      + `<span style="color:${TYPE_COLORS.f2p}">■</span><span class="muted">F2P</span>`
+      + `<span style="color:${TYPE_COLORS.pvp}">■</span><span class="muted">PvP</span></div>`;
+    return;
+  }
+  const unit = state.metric === 'players' ? 'Unique players' : 'Reports';
+  legendEl.innerHTML = `<div>${unit} per cell (log)</div><div class="ramp"></div><div class="ends"><span>1</span><span>${max.toLocaleString()}</span></div>`;
+}
+
+async function loadHotspots() {
+  const el = document.getElementById('hotspots');
+  document.getElementById('hot-sub').textContent = 'regions by unique players';
+  try {
+    const src = WINDOW_SOURCE[state.windowLabel];
+    let rows;
+    if (anyFilterActive()) {
+      rows = await ch(`
+        SELECT intDiv(x, 64) * 256 + intDiv(y, 64) AS region, intDiv(x, 64) * 64 + 32 AS hx, intDiv(y, 64) * 64 + 32 AS hy,
+               uniqExact(reported_id) AS u, count() AS n
+        FROM analytics.report_events
+        WHERE reported_at >= now() - toIntervalSecond(${state.windowSec}) AND z = ${state.plane}${filterSql()}
+        GROUP BY region, hx, hy ORDER BY u DESC LIMIT 8`);
+    } else {
+      rows = await ch(`
+        SELECT rx * 256 + ry AS region, rx * 64 + 32 AS hx, ry * 64 + 32 AS hy,
+               uniqExactMerge(players) AS u, sum(reports) AS n
+        FROM analytics.${src.tbl} FINAL
+        WHERE ${src.slot} >= toStartOfInterval(now() - toIntervalSecond(${PROMOTION_MARGIN_SEC}), INTERVAL ${src.grainSec} SECOND) - toIntervalSecond(${state.windowSec})
+          AND ${src.slot} < toStartOfInterval(now() - toIntervalSecond(${PROMOTION_MARGIN_SEC}), INTERVAL ${src.grainSec} SECOND)
+          AND z = ${state.plane}
+        GROUP BY region, hx, hy ORDER BY u DESC LIMIT 8`);
+    }
+    el.innerHTML = rows[0] && rows[0].length ? rows[0].map((region, i) => {
+      const hx = rows[1][i], hy = rows[2][i], u = rows[3][i], n = rows[4][i];
+      return `
+      <div class="hotspot" data-hx="${hx}" data-hy="${hy}">
+        <span>Region <b>${region}</b> <span class="muted">(${hx}, ${hy})</span></span>
+        <span class="num">${Number(u).toLocaleString()}</span>
+        <div class="bar" style="width:${Math.round(100 * u / Math.max(1, rows[3][0]))}%"></div>
+        <span class="meta">${Number(n).toLocaleString()} reports</span>
+      </div>`;
+    }).join('') : '<div class="muted">No reports for these filters.</div>';
+    el.querySelectorAll('.hotspot').forEach(h =>
+      h.onclick = () => map.setView([Number(h.dataset.hy), Number(h.dataset.hx)], 2));
+  } catch (e) {
+    el.innerHTML = `<span style="color:#ff8a9b">${String(e.message).replace(/</g, '&lt;')}</span>`;
+  }
+}
+
+// ---------------------------------------------------------------- interaction
+
+map.on('moveend', () => { writeHash(); refresh(); });
+map.on('mousemove', e => {
+  const x = Math.floor(e.latlng.lng), y = Math.floor(e.latlng.lat);
+  coordsEl.textContent = `x ${x}, y ${y}, plane ${state.plane} · region ${intDiv(x, 64) * 256 + intDiv(y, 64)}`;
+});
+map.on('mouseout', () => { coordsEl.textContent = ''; });
+function intDiv(a, b) { return Math.floor(a / b); }
+
+renderLegend();
+refresh();
+</script>
+</body>
+</html>
