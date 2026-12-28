@@ -24,6 +24,29 @@ def mock_session(ch: ClickHouseClient, status: int = 200) -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_rows_returns_every_field_of_every_row(client: ClickHouseClient) -> None:
+    session = mock_session(client)
+    response = session.post.return_value.__aenter__.return_value
+    response.text = AsyncMock(return_value="8640000\t1000\n8640900\t1001\n\\N\n")
+    values = await client.rows("SELECT toUnixTimestamp(slot), _ver FROM t")
+    assert values == [["8640000", "1000"], ["8640900", "1001"]]
+    request = session.post.call_args
+    assert request.kwargs["data"] == "SELECT toUnixTimestamp(slot), _ver FROM t"
+    assert request.kwargs["params"]["default_format"] == "TSV"
+
+
+@pytest.mark.asyncio
+async def test_rows_empty_response_yields_empty_list(
+    client: ClickHouseClient,
+) -> None:
+    session = mock_session(client)
+    response = session.post.return_value.__aenter__.return_value
+    response.text = AsyncMock(return_value="")
+    values = await client.rows("SELECT toUnixTimestamp(slot), _ver FROM t")
+    assert values == []
+
+
+@pytest.mark.asyncio
 async def test_insert_posts_query_and_reads_body(client: ClickHouseClient) -> None:
     session = mock_session(client)
     error = await client.insert_json_each_row(

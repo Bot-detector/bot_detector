@@ -1,0 +1,92 @@
+name: job_heat_rollup
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/job_heat_rollup.yml
+      - bases/bot_detector/job_heat_rollup/**
+      - components/bot_detector/clickhouse/**
+      - components/bot_detector/logfmt/**
+      - components/bot_detector/structs/**
+      - projects/job_heat_rollup/**
+      - _infra/_clickhouse/**
+      - test/bases/bot_detector/job_heat_rollup/**
+      - test/components/bot_detector/clickhouse/**
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deploy environment
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - deploy to prd
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  common:
+    uses: ./.github/workflows/_common.yml
+    with:
+      project_dir: projects/job_heat_rollup
+
+  check_deployment:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'
+    runs-on: [self-hosted, hetzner]
+    container:
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: Bot-detector/bot-detector-k8s
+          ref: develop
+          persist-credentials: false
+      - name: Check the heat rollup CronJob before publishing
+        run: |
+          uv run --with pyyaml python - <<'EOF'
+          import yaml
+
+          with open("jobs/heat-rollup.yaml") as f:
+              manifest = yaml.safe_load(f)
+          spec = manifest["spec"]
+          assert spec["concurrencyPolicy"] == "Forbid", (
+              "heat-rollup.yaml must forbid overlapping ticks"
+          )
+          container = spec["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+          image = container["image"]
+          assert image.startswith("quay.io/bot_detector/job_heat_rollup:"), image
+          assert "command" not in container, (
+              "heat-rollup.yaml containers[0] must use the packaged entrypoint"
+          )
+          EOF
+
+  build:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'
+    needs: [common, check_deployment]
+    uses: ./.github/workflows/_build.yml
+    with:
+      REGISTRY: quay.io/bot_detector/job_heat_rollup
+      ENVIRONMENT: prd
+      BUILD_ARGS: --target=prod
+      DOCKERFILE: ./projects/job_heat_rollup/Dockerfile
+    secrets:
+      QUAY_REGISTERY_PASSWORD: ${{ secrets.QUAY_REGISTERY_PASSWORD }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      REGISTRY: quay.io/bot_detector/job_heat_rollup
+      VALUE_FILE: jobs/heat-rollup.yaml
+      KIND: cronjob
+    secrets:
+      HETZNER_ACTIONS_RUNNER_TOKEN: ${{ secrets.HETZNER_ACTIONS_RUNNER_TOKEN }}
