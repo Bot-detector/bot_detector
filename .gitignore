@@ -190,4 +190,7 @@ profile.html
 profile.txt
 profile.json
 
+# Offline player snapshots and research outputs
+/development/hs_latest_export/out/
+/development/cluster_analysis/out/
 
