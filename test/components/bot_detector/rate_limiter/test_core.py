@@ -242,51 +242,20 @@ async def test_no_wait_event_when_unlimited():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_callers_never_overshoot_the_window():
-    """The reservation guarantee under contention: at most `count`
-    calls fire within any `interval` span, no matter how many callers
-    hammer check() at once. The old check-in-time accounting leaked
-    bursts past the window in this exact scenario."""
-    limiter = RateLimiter(windows=[Window(name="burst", count=10, interval_ms=1_000)])
-    fire_times: list[float] = []
+async def test_concurrent_callers_reserve_successive_windows() -> None:
+    limiter = RateLimiter(windows=[Window(name="burst", count=10, interval_ms=1000)])
+    delays: list[float] = []
+    yield_to_loop = asyncio.sleep
 
-    async def caller() -> None:
-        await limiter.check()
-        fire_times.append(time.perf_counter())
+    async def sleep(seconds: float) -> None:
+        delays.append(seconds)
+        # Keep all callers in flight until every reservation has been made.
+        await yield_to_loop(0)
 
-    await asyncio.gather(*[caller() for _ in range(40)])
+    with (
+        patch.object(time, "time", return_value=1000.0),
+        patch.object(asyncio, "sleep", sleep),
+    ):
+        await asyncio.gather(*(limiter.check() for _ in range(40)))
 
-    assert len(fire_times) == 40
-    ordered = sorted(fire_times)
-    # calls i and i+10 must be at least one window apart, or 11 calls
-    # would have fired inside a single 1s window
-    for i in range(len(ordered) - 10):
-        assert ordered[i + 10] - ordered[i] >= 0.99
-
-
-@pytest.mark.asyncio
-async def test_concurrent_callers_wake_staggered():
-    """Blocked callers reserve successive slots instead of all waking
-    at once. The guarantee is the window bound, not perfect spacing:
-    with count=2, callers may share a slot, but callers two apart must
-    be a full interval apart (else 3 calls fired inside the window)."""
-    limiter = RateLimiter(windows=[Window(name="burst", count=2, interval_ms=1_000)])
-
-    # exhaust the window synchronously
-    await limiter.check()
-    await limiter.check()
-
-    waits: list[float] = []
-
-    async def caller() -> None:
-        start = time.perf_counter()
-        await limiter.check()
-        waits.append(time.perf_counter() - start)
-
-    await asyncio.gather(*[caller() for _ in range(4)])
-
-    # two waiters may share a slot (the bound is count per interval,
-    # not perfect spacing), so equal sleeps land in arbitrary order
-    ordered = sorted(waits)
-    assert ordered[2] - ordered[0] >= 0.95
-    assert ordered[3] - ordered[1] >= 0.95
+    assert sorted(delays) == [1.0] * 10 + [2.0] * 10 + [3.0] * 10

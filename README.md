@@ -157,3 +157,11 @@ delete all branches that are gone in the remote
 ```sh
 git fetch --prune && git branch -vv | awk '/: gone]/{print $1}' | xargs -r echo git branch -D
 ```
+
+### Running project tests
+
+Run `uv run --locked python .github/scripts/affected_tests.py projects/firehose` from the repository root to reproduce a project's manual CI check. The project manifest selects its base and component tests.
+
+On pushes to `develop`, the affected tests workflow compares the previous and current commits. It follows Python imports to dependent bricks and simulation scenarios, then runs unit tests and simulations in separate jobs. Shared test configuration changes or an unavailable baseline run both suites in full. Full-scale scraper simulations marked `load` run nightly and on manual workflow dispatch. Pushes retain the smaller replay case.
+
+Use `uv run --locked python .github/scripts/affected_tests.py HEAD~1 --unit` or replace `--unit` with `--sim` to check the latest commit locally. The comparison excludes uncommitted changes.

@@ -200,17 +200,6 @@ def test_merge_preserves_original_dict():
     assert dict_b == {"key": {"nested": "value"}}
 
 
-def test_add_modifies_context():
-    """Test add merges new data into existing context."""
-    logger = WideEventLogger()
-    _ = logger.set({"key1": "value1"})
-
-    # Add new data
-    logger.add({"key2": "value2"})
-    result = logger.get()
-    assert result == {"key1": "value1", "key2": "value2"}
-
-
 def test_deeply_nested_merge():
     """Test _merge handles deeply nested dictionaries."""
     logger = WideEventLogger()

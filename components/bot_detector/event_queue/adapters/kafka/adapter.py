@@ -206,6 +206,8 @@ class AIOKafkaConsumerAdapter(
                 return ConsumerFetchError("Failed to fetch messages", cause=e)
 
             if not records:
+                if _config.eager_flush:
+                    break
                 await asyncio.sleep(1)  # prevent busy-loop
                 continue
 
@@ -221,6 +223,11 @@ class AIOKafkaConsumerAdapter(
                         self.logger.warning(f"skipping invalid record: {_record}")
                         continue
                     batcher.append(_record, auto=False)
+
+            if _config.eager_flush:
+                # one poll is one batch: return whatever this window polled
+                break
+
         return batcher.flush()
 
     async def commit(self) -> Optional[Exception]:

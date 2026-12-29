@@ -1,0 +1,90 @@
+name: worker_report_ch
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/worker_report_ch.yml
+      - bases/bot_detector/worker_report_clickhouse/**
+      - components/bot_detector/clickhouse/**
+      - components/bot_detector/event_queue/**
+      - components/bot_detector/logfmt/**
+      - components/bot_detector/structs/**
+      - projects/worker_report_clickhouse/**
+      - _infra/_clickhouse/**
+      - test/bases/bot_detector/worker_report_clickhouse/**
+      - test/components/bot_detector/clickhouse/**
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deploy environment
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - deploy to prd
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  common:
+    uses: ./.github/workflows/_common.yml
+    with:
+      project_dir: projects/worker_report_clickhouse
+
+  check_deployment:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'
+    runs-on: [self-hosted, hetzner]
+    container:
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: Bot-detector/bot-detector-k8s
+          ref: develop
+          persist-credentials: false
+      - name: Check the ClickHouse worker command before publishing
+        run: |
+          uv run --with pyyaml python - <<'EOF'
+          import yaml
+
+          with open("worker-report-ch/deployment.yaml") as f:
+              manifest = yaml.safe_load(f)
+          # _deploy.yml replaces containers[0].image; validate that container
+          command = manifest["spec"]["template"]["spec"]["containers"][0].get(
+              "command"
+          )
+          assert command == ["worker_report_clickhouse"], (
+              "worker-report-ch/deployment.yaml containers[0].command must be "
+              "['worker_report_clickhouse']"
+          )
+          EOF
+
+  build:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'deploy to prd'
+    needs: [common, check_deployment]
+    uses: ./.github/workflows/_build.yml
+    with:
+      REGISTRY: quay.io/bot_detector/report-worker-ch
+      ENVIRONMENT: prd
+      BUILD_ARGS: --target=prod
+      DOCKERFILE: ./projects/worker_report_clickhouse/Dockerfile
+    secrets:
+      QUAY_REGISTERY_PASSWORD: ${{ secrets.QUAY_REGISTERY_PASSWORD }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      REGISTRY: quay.io/bot_detector/report-worker-ch
+      VALUE_FILE: worker-report-ch/deployment.yaml
+    secrets:
+      HETZNER_ACTIONS_RUNNER_TOKEN: ${{ secrets.HETZNER_ACTIONS_RUNNER_TOKEN }}

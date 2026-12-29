@@ -4,7 +4,6 @@ from bot_detector.database.report import ReportRepo
 from bot_detector.event_queue.structs import ReportsToInsertStruct
 from bot_detector.structs import ParsedDetection
 from bot_detector.worker.core import Worker
-from bot_detector.worker_report.adapter import transform_report
 from bot_detector.worker_report.metrics import (
     reports_dropped_counter,
     reports_inserted_counter,
@@ -48,7 +47,7 @@ class ReportWorker(Worker[ReportsToInsertStruct]):
     ) -> list[ReportsToInsertStruct]:
         logger.info(f"[{self._id}] consumed {len(batch)} reports")
         parsed = [
-            r for r in (transform_report(record) for record in batch) if r is not None
+            r for r in (record.supported_report() for record in batch) if r is not None
         ]
         dropped = len(batch) - len(parsed)
         if dropped:

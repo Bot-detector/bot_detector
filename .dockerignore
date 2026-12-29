@@ -15,3 +15,5 @@
 spec/
 test/
 development/
+
+_infra/_clickhouse/

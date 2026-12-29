@@ -50,7 +50,10 @@ async def test_consume_pushes_batch_to_task_queue_and_commits():
 
 
 @pytest.mark.asyncio
-async def test_consume_survives_batch_error_and_retries():
+async def test_consume_survives_batch_error_and_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(consumer.asyncio, "sleep", AsyncMock(return_value=None))
     # get_many returns errors as values, so the failure is a return
     # value here, not a raised exception
     batches: list[list[ToScrapeStruct] | Exception] = [

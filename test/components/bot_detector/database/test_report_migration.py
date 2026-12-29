@@ -21,12 +21,13 @@ def _make_session_factory(rowcount: int):
 
 
 @pytest.mark.asyncio
-async def test_migrate_inserts_rows_for_reported_player():
-    factory, session = _make_session_factory(rowcount=5)
+@pytest.mark.parametrize("rowcount", [0, 5])
+async def test_migrate_inserts_rows_for_reported_player(rowcount: int) -> None:
+    factory, session = _make_session_factory(rowcount=rowcount)
 
     inserted = await migrate_banned_player_reports(factory, reported_id=42)
 
-    assert inserted == 5
+    assert inserted == rowcount
     call = session.execute.call_args
     sql_text = call.args[0].text
     params = call.kwargs["params"]
@@ -34,16 +35,6 @@ async def test_migrate_inserts_rows_for_reported_player():
     assert "INSERT IGNORE" in sql_text
     assert "report_archive" in sql_text
     assert params["reported_id"] == 42
-
-
-@pytest.mark.asyncio
-async def test_migrate_is_idempotent_second_run_inserts_zero():
-    # copy semantics: a re-run finds nothing new to insert (PK dedup)
-    factory, session = _make_session_factory(rowcount=0)
-
-    inserted = await migrate_banned_player_reports(factory, reported_id=42)
-
-    assert inserted == 0
 
 
 @pytest.mark.asyncio
