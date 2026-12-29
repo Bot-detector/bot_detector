@@ -37,4 +37,33 @@ GRANT SELECT ON playerdata.scraper_player_activity TO `job-hs-migration`@`%`;
 GRANT SELECT ON playerdata.player_activity TO `job-hs-migration`@`%`;
 GRANT SELECT ON playerdata.activity TO `job-hs-migration`@`%`;
 
+/*api-public*/
+GRANT SELECT, INSERT ON playerdata.Players TO `api-public`@`%`;
+GRANT SELECT ON playerdata.Labels TO `api-public`@`%`;
+GRANT SELECT, INSERT ON playerdata.PredictionsFeedback TO `api-public`@`%`;
+GRANT SELECT ON playerdata.prediction_latest TO `api-public`@`%`;
+GRANT SELECT ON playerdata.report_sighting TO `api-public`@`%`;
+GRANT SELECT, INSERT, UPDATE ON playerdata.apiUser TO `api-public`@`%`;
+GRANT SELECT ON playerdata.apiPermissions TO `api-public`@`%`;
+GRANT SELECT ON playerdata.apiUserPerms TO `api-public`@`%`;
+GRANT SELECT, INSERT ON playerdata.apiUsage TO `api-public`@`%`;
+
+/*job-prune-reports*/
+GRANT CREATE TEMPORARY TABLES ON *.* TO `job-prune-reports`@`%`;
+GRANT SELECT, DELETE ON playerdata.report TO `job-prune-reports`@`%`;
+
+/*ban-migration*/
+GRANT SELECT ON playerdata.report TO `ban-migration`@`%`;
+GRANT SELECT ON playerdata.report_sighting TO `ban-migration`@`%`;
+GRANT SELECT ON playerdata.report_gear TO `ban-migration`@`%`;
+GRANT SELECT ON playerdata.report_location TO `ban-migration`@`%`;
+GRANT SELECT ON playerdata.Players TO `ban-migration`@`%`;
+GRANT INSERT ON playerdata.report_archive TO `ban-migration`@`%`;
+
+/*job-broadcaster*/
+GRANT SELECT ON playerdata.Players TO `job-broadcaster`@`%`;
+GRANT SELECT ON playerdata.prediction_latest TO `job-broadcaster`@`%`;
+GRANT SELECT ON playerdata.highscore_data_latest TO `job-broadcaster`@`%`;
+GRANT UPDATE ON playerdata.Players TO `job-broadcaster`@`%`;
+
 FLUSH PRIVILEGES;

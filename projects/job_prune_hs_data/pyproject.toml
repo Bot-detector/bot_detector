@@ -9,9 +9,11 @@ version = "0.1.0"
 requires-python = ">=3.10"
 
 dependencies = [
-    "asyncmy==0.2.11",
-    "cryptography==46.0.3",
+    "orjson>=3.11.8",
+    "asyncmy==0.2.17",
+    "cryptography==50.0.2",
     "pydantic-settings==2.7.0",
+    "prometheus-client==0.22.0",
     "sqlalchemy==2.0.44",
 ]
 
@@ -26,5 +28,6 @@ packages = ["bot_detector"]
 
 [tool.polylith.bricks]
 "../../bases/bot_detector/job_prune_hs_data" = "bot_detector/job_prune_hs_data"
+"../../components/bot_detector/structs" = "bot_detector/structs"
 "../../components/bot_detector/database" = "bot_detector/database"
 "../../components/bot_detector/logfmt" = "bot_detector/logfmt"

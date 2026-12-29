@@ -44,7 +44,8 @@ services:
       - KAFKA_BROKER=kafka:9092
       - SEED_PLAYERS=100
       - SEED_SCRAPES_PER_PLAYER=10
-      - SEED_REPORTS=0
+      - SEED_REPORTS=1000
+      - SEED_BANNED=10
       - RESET_TOPICS=true
       - RANDOM_SEED=42
     networks:
@@ -68,6 +69,97 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+
+  # CLICKHOUSE
+  rustfs:
+    image: rustfs/rustfs:1.0.4
+    restart: on-failure
+    environment:
+      RUSTFS_ACCESS_KEY: &access_key "${CLICKHOUSE_S3_ACCESS_KEY:-access_key}"
+      RUSTFS_SECRET_KEY: &secret_key "${CLICKHOUSE_S3_SECRET_KEY:-secret_key}"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail -s http://localhost:9000/health || exit 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+    networks:
+      - clickhouse
+
+  # create the storage.xml bucket; ClickHouse never creates buckets itself —
+  # use RustFS's own S3 CLI client image; -p ignores "already exists"
+  rustfs_clickhouse_bucket:
+    image: rustfs/rc:v0.1.37
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      ACCESS_KEY: *access_key
+      SECRET_KEY: *secret_key
+      BUCKET: "${CLICKHOUSE_S3_BUCKET:-clickhouse}"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        rc alias set rustfs http://rustfs:9000 "$$ACCESS_KEY" "$$SECRET_KEY"
+        rc bucket create -p "rustfs/$$BUCKET"
+    networks:
+      - clickhouse
+
+  # https://hub.docker.com/r/clickhouse/clickhouse-server
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.10.3.7
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          clickhouse-client --password "$$CLICKHOUSE_PASSWORD"
+          --query 'EXISTS TABLE analytics.report_events' | grep -qx 1
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    environment:
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_S3_ENDPOINT: "http://rustfs:9000/${CLICKHOUSE_S3_BUCKET:-clickhouse}/"
+      CLICKHOUSE_S3_ACCESS_KEY: *access_key
+      CLICKHOUSE_S3_SECRET_KEY: *secret_key
+    # host ports are ephemeral so local builds never collide with tunnels to
+    # remote environments (e.g. kubectl port-forward on 8123); look them up:
+    #   docker compose -f docker-compose-dev.yml port clickhouse 8123
+    ports:
+      - "127.0.0.1:18123:8123"
+      - "127.0.0.1:18124:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./_infra/_clickhouse/storage.xml:/etc/clickhouse-server/config.d/storage_config.xml:ro
+      - ./_infra/_clickhouse/initdb:/docker-entrypoint-initdb.d/:ro
+    networks:
+      - clickhouse
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      rustfs_clickhouse_bucket:
+        condition: service_completed_successfully
+
+  # heatmap UI: static nginx for _infra/_clickhouse/map on :8090; the page
+  # queries ClickHouse through the map's own /clickhouse/ proxy (compose
+  # network) — no host port or CORS coupling
+  map:
+    image: nginx:alpine
+    container_name: clickhouse_map
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:80"
+    volumes:
+      - ./_infra/_clickhouse/map:/usr/share/nginx/html:ro
+      - ./_infra/_clickhouse/map/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - clickhouse
 
   # MYSQL
   mysql:
@@ -96,10 +188,13 @@ services:
       dockerfile: _mysql_data/Dockerfile
     environment:
       - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
-      - DEBUG=False
+      - LOGFMT_DEBUG=False
       - SEED_PLAYERS=100
       - SEED_REPORTS=100
       - SEED_PREDICTIONS=100
+      - SEED_BANNED=10
+      - SEED_AGED_REPORTS=20
+      - SEED_RETENTION_DAYS=90
       - SKIP_IF_EXISTING=true
       - SKIP_THRESHOLD=100
       - RANDOM_SEED=42
@@ -111,7 +206,8 @@ services:
 
   # MINIO
   minio:
-    image: minio/minio
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    user: "0"
     container_name: minio
     expose:
       - "9000"
@@ -121,6 +217,7 @@ services:
     environment:
       MINIO_ROOT_USER: "minio_user"
       MINIO_ROOT_PASSWORD: "minio_password"
+      MINIO_DATA_DIR: /data
     volumes:
       - ./_infra/_minio_data:/data
     healthcheck:
@@ -128,28 +225,70 @@ services:
       interval: 1s
       timeout: 10s
       retries: 5
-    command: server /data --console-address ":9001"
     networks:
       - botdetector-network
 
-  # Create a bucket named "bucket" if it doesn't exist
+  # Create a bucket named "models" if it doesn't exist
   minio-create-bucket:
-    image: minio/mc
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     container_name: minio_create_bucket
     depends_on:
       minio:
         condition: service_healthy
     entrypoint: >
       bash -c "
-      mc alias set minio http://minio:9000 minio_user minio_password &&
-      if ! mc ls minio/bucket; then
-        mc mb minio/models
+      /opt/bitnami/minio-client/bin/mc alias set minio http://minio:9000 minio_user minio_password &&
+      if ! /opt/bitnami/minio-client/bin/mc ls minio/models; then
+        /opt/bitnami/minio-client/bin/mc mb minio/models
       else
         echo 'bucket already exists'
       fi
       "
+    networks:
+      - botdetector-network
 
   # COMPONENTS
+  firehose:
+    container_name: firehose
+    image: bd/firehose:dev
+    build:
+      context: ./
+      dockerfile: ./projects/firehose/Dockerfile
+      target: dev
+    ports:
+      - 8000:5000
+    volumes:
+      - ./bases:/project/bases
+      - ./components:/project/components
+    networks:
+      - botdetector-network
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
+  firehose_frontend:
+    container_name: firehose_frontend
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    environment:
+      # discord oauth2 application id; public by design (pkce, no secret)
+      - VITE_DISCORD_CLIENT_ID=825139932817129613
+    volumes:
+      - ./_infra/_firehose_frontend:/app
+    ports:
+      - 5173:5173
+    networks:
+      - botdetector-network
+
   hiscore_scraper:
     container_name: hiscore_scraper
     image: bd/hiscore_scraper:dev
@@ -160,22 +299,7 @@ services:
     networks:
       - botdetector-network
     environment:
-      - DEBUG=1
-    env_file:
-      - .env
-    depends_on:
-      kafka_setup:
-        condition: service_completed_successfully
-
-  runemetrics_scraper:
-    container_name: runemetrics_scraper
-    image: bd/runemetrics_scraper:dev
-    build:
-      context: ./
-      dockerfile: ./projects/runemetrics_scraper/Dockerfile
-      target: dev
-    networks:
-      - botdetector-network
+      - LOGFMT_DEBUG=1
     env_file:
       - .env
     depends_on:
@@ -203,6 +327,30 @@ services:
       mysql_setup:
         condition: service_completed_successfully
 
+  worker_report_clickhouse:
+    container_name: worker_report_clickhouse
+    image: bd/worker_report_clickhouse:dev
+    build:
+      context: ./
+      dockerfile: projects/worker_report_clickhouse/Dockerfile
+      target: dev
+    restart: on-failure
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: clickhouse
+      # the worker flushes every poll window (eager_flush); this bounds the
+      # idle poll wait — Kafka delivery and insertion add their own latency
+      MAX_INTERVAL_MS: "100"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - clickhouse
+      - botdetector-network
+
   worker_report:
     container_name: worker_report
     image: bd/worker_report:dev
@@ -214,6 +362,8 @@ services:
       - botdetector-network
     env_file:
       - .env
+    environment:
+      - MAX_BATCH_SIZE=10
     depends_on:
       kafka_setup:
         condition: service_completed_successfully
@@ -229,7 +379,7 @@ services:
       target: dev
     environment:
       - DATABASE_URL=mysql+asyncmy://ml-worker:ml_worker_pw@mysql:3306/playerdata
-      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - BOOTSTRAP_SERVERS=kafka:9092
       - BASE_URL=http://api_ml:5000
       - MAX_MESSAGES=10
       - MAX_INTERVAL_MS=5000
@@ -282,6 +432,62 @@ services:
       mysql_setup:
         condition: service_completed_successfully
 
+  job_prune_reports:
+    container_name: job_prune_reports
+    image: bd/job_prune_reports:dev
+    build:
+      context: ./
+      dockerfile: ./projects/job_prune_reports/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - REPORT_RETENTION_DAYS=90
+      - DATABASE_URL=mysql+asyncmy://job-prune-reports:job_prune_reports_pw@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      mysql_setup:
+        condition: service_completed_successfully
+
+  job_broadcaster:
+    container_name: job_broadcaster
+    image: bd/job_broadcaster:dev
+    build:
+      context: ./
+      dockerfile: ./projects/job_broadcaster/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - DATABASE_URL=mysql+asyncmy://job-broadcaster:job_broadcaster_pw@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql_setup:
+        condition: service_completed_successfully
+
+  worker_ban_migration:
+    container_name: worker_ban_migration
+    image: bd/worker_ban_migration:dev
+    build:
+      context: ./
+      dockerfile: ./projects/worker_ban_migration/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    env_file:
+      - .env
+    environment:
+      - MAX_BATCH_SIZE=10
+    depends_on:
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql_setup:
+        condition: service_completed_successfully
+
   api_public:
     container_name: api_public
     image: bd/api_public:dev
@@ -323,6 +529,7 @@ services:
       context: .
       dockerfile: ./projects/website/Dockerfile
       target: dev
+    command: ["uvicorn", "bot_detector.website.core.server:app", "--host", "0.0.0.0", "--port", "5000", "--reload", "--reload-dir", "/project/bases", "--reload-dir", "/project/components"]
     env_file:
       - .env
     environment:
@@ -331,11 +538,12 @@ services:
       RELEASE_VERSION: "0.1"
       PATREON_CLIENT_ID: ""
       PATREON_CLIENT_SECRET: ""
+      PYTHONPATH: "/project/bases:/project/components"
     volumes:
       - ./bases:/project/bases
       - ./components:/project/components
     ports:
-      - 5000
+      - 5000:5000
     networks:
       - botdetector-network
     healthcheck:
@@ -371,6 +579,107 @@ services:
       retries: 3
       start_period: 30s
 
+  runemetrics_scraper:
+    container_name: runemetrics_scraper
+    image: bd/runemetrics_scraper:dev
+    build:
+      context: ./
+      dockerfile: ./projects/runemetrics_scraper/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - bootstrap_servers=kafka:9092
+      - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
+  worker_prediction:
+    container_name: worker_prediction
+    image: bd/worker_prediction:dev
+    build:
+      context: ./
+      dockerfile: ./projects/worker_prediction/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - bootstrap_servers=kafka:9092
+      - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
+  job_backfill_banned:
+    container_name: job_backfill_banned
+    image: bd/job_backfill_banned:dev
+    build:
+      context: ./
+      dockerfile: ./projects/job_backfill_banned/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - bootstrap_servers=kafka:9092
+      - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
+  job_hs_migration_v3:
+    container_name: job_hs_migration_v3
+    image: bd/job_hs_migration_v3:dev
+    build:
+      context: ./
+      dockerfile: ./projects/job_hs_migration_v3/Dockerfile
+      target: dev
+    networks:
+      - botdetector-network
+    environment:
+      - bootstrap_servers=kafka:9092
+      - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
+volumes:
+  rustfs-data:
+  clickhouse_data:
+
 networks:
+  clickhouse:
   botdetector-network:
     name: bd-network

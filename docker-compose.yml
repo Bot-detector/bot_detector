@@ -45,7 +45,7 @@ services:
       - SEED_PLAYERS=100
       - SEED_SCRAPES_PER_PLAYER=10
       - SEED_REPORTS=0
-      - RESET_TOPICS=true
+      - RESET_TOPICS=false
       - RANDOM_SEED=42
     networks:
       - botdetector-network
@@ -55,13 +55,15 @@ services:
 
   kafdrop:
     container_name: kafdrop
-    image: obsidiandynamics/kafdrop:latest
+    # pinned by digest (previously :latest); kafdrop 4.3.1 at time of pinning
+    image: obsidiandynamics/kafdrop@sha256:22f63776b5ccea972050ea73adf242b3f5a4403a2537b4413c4cc646d3c788d5
     environment:
       - KAFKA_BROKERCONNECT=kafka:9092
       - JVM_OPTS=-Xms32M -Xmx64M
       - SERVER_SERVLET_CONTEXTPATH=/
     ports:
-      - 9000:9000
+      # dashboard has no auth: bind to host loopback only
+      - 127.0.0.1:9000:9000
     restart: on-failure
     networks:
       - botdetector-network
@@ -96,7 +98,7 @@ services:
       dockerfile: _mysql_data/Dockerfile
     environment:
       - DATABASE_URL=mysql+asyncmy://root:root_bot_buster@mysql:3306/playerdata
-      - DEBUG=False
+      - LOGFMT_DEBUG=False
       - SEED_PLAYERS=100
       - SEED_REPORTS=100
       - SEED_PREDICTIONS=100
@@ -111,7 +113,8 @@ services:
 
   # MINIO
   minio:
-    image: minio/minio
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    user: "0"
     container_name: minio
     expose:
       - "9000"
@@ -121,6 +124,7 @@ services:
     environment:
       MINIO_ROOT_USER: "minio_user"
       MINIO_ROOT_PASSWORD: "minio_password"
+      MINIO_DATA_DIR: /data
     volumes:
       - ./_infra/_minio_data:/data
     healthcheck:
@@ -128,51 +132,64 @@ services:
       interval: 1s
       timeout: 10s
       retries: 5
-    command: server /data --console-address ":9001"
     networks:
       - botdetector-network
 
   # Create a bucket named "bucket" if it doesn't exist
-  minio-create-bucket:
-    image: minio/mc
-    container_name: minio_create_bucket
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      bash -c "
-      mc alias set minio http://minio:9000 minio_user minio_password &&
-      if ! mc ls minio/bucket; then
-        mc mb minio/models
-      else
-        echo 'bucket already exists'
-      fi
-      "
-    networks:
-      - botdetector-network
+  # minio-create-bucket:
+  #   image: minio/mc
+  #   container_name: minio_create_bucket
+  #   depends_on:
+  #     minio:
+  #       condition: service_healthy
+  #   entrypoint: >
+  #     bash -c "
+  #     mc alias set minio http://minio:9000 minio_user minio_password &&
+  #     if ! mc ls minio/bucket; then
+  #       mc mb minio/models
+  #     else
+  #       echo 'bucket already exists'
+  #     fi
+  #     "
+  #   networks:
+  #     - botdetector-network
 
   # COMPONENTS
+  firehose:
+    container_name: firehose
+    image: bd/firehose:prd
+    build:
+      context: ./
+      dockerfile: ./projects/firehose/Dockerfile
+      target: prod
+    ports:
+      - 8000:5000
+    networks:
+      - botdetector-network
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://localhost:5000/\").getcode()==200 else 1)'"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+      mysql_setup:
+        condition: service_completed_successfully
+
   hiscore_scraper:
     container_name: hiscore_scraper
     image: bd/hiscore_scraper:prd
     build:
       context: ./
       dockerfile: ./projects/hiscore_scraper/Dockerfile
-      target: prod
-    networks:
-      - botdetector-network
-    env_file:
-      - .env
-    depends_on:
-      kafka_setup:
-        condition: service_completed_successfully
-
-  runemetrics_scraper:
-    container_name: runemetrics_scraper
-    image: bd/runemetrics_scraper:prd
-    build:
-      context: ./
-      dockerfile: ./projects/runemetrics_scraper/Dockerfile
       target: prod
     networks:
       - botdetector-network
@@ -279,6 +296,60 @@ services:
       mysql_setup:
         condition: service_completed_successfully
 
+  job_prune_reports:
+    container_name: job_prune_reports
+    image: bd/job_prune_reports:prd
+    build:
+      context: ./
+      dockerfile: ./projects/job_prune_reports/Dockerfile
+      target: prod
+    networks:
+      - botdetector-network
+    environment:
+      - REPORT_RETENTION_DAYS=90
+      - DATABASE_URL=mysql+asyncmy://job-prune-reports:job_prune_reports_pw@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      mysql_setup:
+        condition: service_completed_successfully
+
+  job_broadcaster:
+    container_name: job_broadcaster
+    image: bd/job_broadcaster:prd
+    build:
+      context: ./
+      dockerfile: ./projects/job_broadcaster/Dockerfile
+      target: prod
+    networks:
+      - botdetector-network
+    environment:
+      - DATABASE_URL=mysql+asyncmy://job-broadcaster:job_broadcaster_pw@mysql:3306/playerdata
+    env_file:
+      - .env
+    depends_on:
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql_setup:
+        condition: service_completed_successfully
+
+  worker_ban_migration:
+    container_name: worker_ban_migration
+    image: bd/worker_ban_migration:prd
+    build:
+      context: ./
+      dockerfile: ./projects/worker_ban_migration/Dockerfile
+      target: prod
+    networks:
+      - botdetector-network
+    env_file:
+      - .env
+    depends_on:
+      kafka_setup:
+        condition: service_completed_successfully
+      mysql_setup:
+        condition: service_completed_successfully
+
   api_public:
     container_name: api_public
     image: bd/api_public:prd
@@ -376,11 +447,11 @@ services:
       - DATABASE_URL=mysql+asyncmy://discord-bot:discord_bot_pw@mysql:3306/playerdata
     networks:
       - botdetector-network
-    depends_on:
-      mysql_setup:
-        condition: service_completed_successfully
-      kafka_setup:
-        condition: service_completed_successfully
+    # depends_on:
+    #   mysql_setup:
+    #     condition: service_completed_successfully
+    #   kafka_setup:
+    #     condition: service_completed_successfully
 
 networks:
   botdetector-network:

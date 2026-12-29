@@ -2,6 +2,7 @@ import logging
 from inspect import cleandoc
 
 import discord
+from bot_detector.database.discord import DiscordVerificationRepo
 from bot_detector.discord_bot.dependencies import BotDependencies
 from bot_detector.discord_bot.utils import checks, string_processing
 from discord.ext import commands
@@ -14,6 +15,7 @@ class rsnLinkingCommands(commands.Cog):
     def __init__(self, bot: commands.Bot, deps: BotDependencies) -> None:
         self.bot = bot
         self.deps = deps
+        self.verification_repo = DiscordVerificationRepo()
 
     def _batch(self, iterable, n=1):
         length = len(iterable)
@@ -67,6 +69,60 @@ class rsnLinkingCommands(commands.Cog):
         )
         embed.set_thumbnail(
             url="https://user-images.githubusercontent.com/5789682/117361316-e1f9e200-ae87-11eb-8b42-9ef5e225930d.png"
+        )
+        return embed
+
+    async def set_primary_msg(self, name: str) -> discord.Embed:
+        embed = discord.Embed(title=f"Setting '{name}' as Primary:", color=0x00FF00)
+        embed.add_field(
+            name="STATUS",
+            inline=False,
+            value=cleandoc(
+                f"""
+                '{name}' is now your primary account.
+                """
+            ),
+        )
+        embed.add_field(
+            name="INFO",
+            inline=False,
+            value=cleandoc(
+                """
+                You can change your primary at any time by typing '/set_primary <RSN>'.
+                """
+            ),
+        )
+        return embed
+
+    async def unlink_msg(self, name: str, role_removed: bool) -> discord.Embed:
+        embed = discord.Embed(title=f"Unlinking '{name}':", color=0xFFA500)
+        embed.add_field(
+            name="STATUS",
+            inline=False,
+            value=cleandoc(
+                f"""
+                '{name}' has been unlinked from your Discord account.
+                """
+            ),
+        )
+        if role_removed:
+            embed.add_field(
+                name="ROLES",
+                inline=False,
+                value=cleandoc(
+                    """
+                    The Verified role was removed because you have no verified accounts remaining.
+                    """
+                ),
+            )
+        embed.add_field(
+            name="INFO",
+            inline=False,
+            value=cleandoc(
+                """
+                If this was a mistake, you can re-link your account at any time by typing '/link <RSN>'.
+                """
+            ),
         )
         return embed
 
@@ -140,13 +196,13 @@ class rsnLinkingCommands(commands.Cog):
             await ctx.reply(f"{name} isn't a valid Runescape user name.")
             return
 
-        player = await self.deps.public_api.get_player(player_name=name)  # type: ignore
+        player = await self.deps.legacy_api.get_player(player_name=name)
         if not player:
             embed = await self.install_plugin_msg()
             await ctx.reply(embed=embed)
             return
 
-        linked_users = await self.deps.public_api.get_discord_player(player_name=name)  # type: ignore
+        linked_users = await self.deps.legacy_api.get_discord_player(player_name=name)
         if not linked_users:
             linked_users = []
 
@@ -169,7 +225,7 @@ class rsnLinkingCommands(commands.Cog):
 
         code = string_processing.get_random_id()
 
-        await self.deps.public_api.post_discord_code(  # type: ignore
+        await self.deps.legacy_api.post_discord_code(
             discord_id=str(ctx.author.id),
             player_name=player.get("name"),
             code=code,
@@ -184,13 +240,13 @@ class rsnLinkingCommands(commands.Cog):
             f"{ctx.author.name=}, {ctx.author.id=}, Requesting verify, {name=}"
         )
 
-        player = await self.deps.public_api.get_player(player_name=name)  # type: ignore
+        player = await self.deps.legacy_api.get_player(player_name=name)
         if not player:
             embed = await self.install_plugin_msg()
             await ctx.reply(embed=embed)
             return
 
-        linked_users = await self.deps.public_api.get_discord_player(player_name=name)  # type: ignore
+        linked_users = await self.deps.legacy_api.get_discord_player(player_name=name)
         if not linked_users:
             linked_users = []
 
@@ -233,8 +289,8 @@ class rsnLinkingCommands(commands.Cog):
     async def linked(self, ctx: Context):
         logger.debug(f"{ctx.author.name=}, {ctx.author.id=}, Requesting linked")
 
-        assert self.deps.public_api is not None
-        links = await self.deps.public_api.get_discord_links(
+        assert self.deps.legacy_api is not None
+        links = await self.deps.legacy_api.get_discord_links(
             discord_id=str(ctx.author.id)
         )
 
@@ -260,3 +316,114 @@ class rsnLinkingCommands(commands.Cog):
 
         if embeds:
             await ctx.reply(embeds=embeds)
+
+    @commands.hybrid_command(name="unlink")
+    async def unlink(self, ctx: Context, *, name: str):
+        logger.debug(
+            f"{ctx.author.name=}, {ctx.author.id=}, Requesting unlink, {name=}"
+        )
+
+        if not name:
+            await ctx.reply(
+                "Please specify the RSN of the account you'd wish to unlink. /unlink <RSN>"
+            )
+            return
+
+        if not string_processing.is_valid_rsn(name):
+            await ctx.reply(f"{name} isn't a valid Runescape user name.")
+            return
+
+        assert self.deps.legacy_api is not None
+        player = await self.deps.legacy_api.get_player(player_name=name)
+        player_id = player.get("id") if player else None
+        if player_id is None:
+            await ctx.reply(f"No player found for '{name}'. Nothing to unlink.")
+            return
+
+        session_factory = self.deps.get_session_factory()
+        discord_id = str(ctx.author.id)
+        async with session_factory() as session:
+            deleted = await self.verification_repo.delete_verification(
+                async_session=session,
+                discord_id=discord_id,
+                player_id=int(player_id),
+            )
+            remaining: list = []
+            if deleted:
+                remaining = await self.verification_repo.get_linked_accounts(
+                    async_session=session,
+                    discord_id=discord_id,
+                )
+
+        if not deleted:
+            await ctx.reply(f"'{name}' is not linked to your Discord account.")
+            return
+
+        role_removed = False
+        if not remaining and ctx.guild is not None:
+            verified_role = discord.utils.find(
+                lambda r: r.id == checks.VERIFIED_PLAYER_ROLE,
+                ctx.guild.roles,
+            )
+            if verified_role and isinstance(ctx.author, discord.Member):
+                await ctx.author.remove_roles(verified_role)
+                role_removed = True
+
+        embed = await self.unlink_msg(name=name, role_removed=role_removed)
+        await ctx.reply(embed=embed)
+
+    @commands.hybrid_command(name="set_primary")
+    async def set_primary(self, ctx: Context, *, name: str):
+        logger.debug(
+            f"{ctx.author.name=}, {ctx.author.id=}, Requesting set_primary, {name=}"
+        )
+
+        if not name:
+            await ctx.reply(
+                "Please specify the RSN of the account you'd wish to set as primary. /set_primary <RSN>"
+            )
+            return
+
+        if not string_processing.is_valid_rsn(name):
+            await ctx.reply(f"{name} isn't a valid Runescape user name.")
+            return
+
+        assert self.deps.legacy_api is not None
+        player = await self.deps.legacy_api.get_player(player_name=name)
+        player_id = player.get("id") if player else None
+        if player_id is None:
+            await ctx.reply(f"No player found for '{name}'.")
+            return
+
+        session_factory = self.deps.get_session_factory()
+        discord_id = str(ctx.author.id)
+        async with session_factory() as session:
+            linked = await self.verification_repo.get_linked_accounts(
+                async_session=session,
+                discord_id=discord_id,
+            )
+            match = [
+                account for account in linked if account.Player_id == int(player_id)
+            ]
+
+            if not match:
+                await ctx.reply(f"'{name}' is not linked to your Discord account.")
+                return
+
+            if match[0].primary_rsn == 1:
+                await ctx.reply(f"'{name}' is already your primary account.")
+                return
+
+            updated = await self.verification_repo.set_primary_rsn(
+                async_session=session,
+                discord_id=discord_id,
+                player_id=int(player_id),
+                is_primary=True,
+            )
+
+        if not updated:
+            await ctx.reply(f"Failed to set '{name}' as your primary account.")
+            return
+
+        embed = await self.set_primary_msg(name=name)
+        await ctx.reply(embed=embed)

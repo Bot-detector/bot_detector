@@ -1,10 +1,9 @@
 import asyncio
 import logging
-import os
 from datetime import datetime
 
 import aiohttp
-from aiohttp import ClientSession
+from aiohttp import ClientSession, DummyCookieJar
 from bot_detector.event_queue.adapters.kafka import (
     KafkaConfig,
     KafkaConsumerConfig,
@@ -13,63 +12,47 @@ from bot_detector.event_queue.adapters.kafka import (
 )
 from bot_detector.event_queue.core import Queue, QueueProducer
 from bot_detector.event_queue.factory import QueueFactory
-from bot_detector.event_queue.structs import NotFoundStruct, ScrapedStruct
+from bot_detector.event_queue.structs import (
+    NotFoundStruct,
+    PlayerBannedStruct,
+    ScrapedStruct,
+)
 from bot_detector.proxy_manager import ProxyManager
 from bot_detector.proxy_manager import Settings as ProxySettings
+from bot_detector.rate_limiter import RateLimiter, Window
+from bot_detector.retry_tracker import RetryTracker
 from bot_detector.runemetrics_api import RuneMetrics, RuneMetricsResponse
 from bot_detector.runemetrics_api.exceptions import UnexpectedRedirection
+from bot_detector.runemetrics_scraper.metrics import (
+    error_counter,
+    latency_histogram,
+    on_rate_limit_wait,
+    player_update_errors,
+    retry_counter,
+    retry_delay_histogram,
+    retry_histogram,
+    start_metrics_server,
+    success_counter,
+    total_counter,
+)
+from bot_detector.runemetrics_scraper.settings import Settings as ScraperSettings
 from bot_detector.structs import MetaData, PlayerStruct
-from osrs.utils import RateLimiter
-from prometheus_client import Counter, Histogram, start_http_server
 from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
-if os.environ.get("ENVIRONMENT") != "test":
-    start_http_server(8000)
 
-# Prometheus metrics
-total_counter = Counter(
-    name="rune_metrics_request",
-    documentation="Count of request player stats fetches",
-    labelnames=["proxy"],
-)
-success_counter = Counter(
-    name="rune_metrics_success",
-    documentation="Successful RuneMetrics requests",
-    labelnames=["proxy"],
-)
-error_counter = Counter(
-    name="rune_metrics_errors",
-    documentation="Errors in RuneMetrics requests",
-    labelnames=["proxy"],
-)
-latency_histogram = Histogram(
-    name="rune_metrics_latency",
-    documentation="Latency of RuneMetrics requests",
-    labelnames=["proxy"],
-    buckets=(
-        0.05,
-        0.075,
-        0.1,
-        0.25,
-        0.5,
-        0.75,
-        1.0,
-        2.5,
-        5.0,
-        7.5,
-        10.0,
-        20.0,
-        30.0,
-    ),
-)
+def build_session() -> ClientSession:
+    """Builds the scraper session.
 
-player_update_errors = Counter(
-    "player_update_errors_total",
-    "Count of errors during player update by error type",
-    ["error_type"],
-)
+    Cookie-free on purpose: Jagex's edge redirects to the community page
+    (hiscores "down" page) when its tracking cookies are echoed back, so the
+    session must never send cookies.
+    """
+    return ClientSession(
+        headers={"User-Agent": "http://osrsbotdetector.com"},
+        cookie_jar=DummyCookieJar(),
+    )
 
 
 async def get_proxy(
@@ -93,15 +76,15 @@ async def scrape_player(
     player: PlayerStruct,
     session: ClientSession,
     runemetrics_instance: RuneMetrics,
-) -> tuple[PlayerStruct | None, float | None, str | None]:
-    player_data, latency, error = None, None, None
+) -> tuple[RuneMetricsResponse | None, float | None, str | None]:
+    error = None
     try:
-        player_data, latency = await runemetrics_instance.get(
+        runemetrics_response, latency = await runemetrics_instance.get(
             player_name=player.name,
             session=session,
             return_latency=True,
         )
-        return player_data, latency, error
+        return runemetrics_response, latency, error
     except UnexpectedRedirection:
         error = f"Unexpected redirection for {player.name=}."
         # logger.error(error)
@@ -111,6 +94,7 @@ async def scrape_player(
         aiohttp.ConnectionTimeoutError,
         aiohttp.ClientConnectorError,
         aiohttp.ServerDisconnectedError,
+        asyncio.TimeoutError,
     ) as e:
         error = f"Client response error: {e}"
         # logger.error(error)
@@ -148,24 +132,45 @@ async def update_player(
     return player_data
 
 
+async def handle_retry(
+    retry_tracker: RetryTracker,
+    worker_id: int,
+    proxy: str,
+):
+    _proxy = proxy.split("@")[1]
+    retry_tracker.record_attempt(worker_id, success=False)
+    delay = retry_tracker.get_backoff_delay(worker_id)
+    retry_count = retry_tracker.get_retry_count(worker_id)
+
+    retry_counter.labels(proxy=_proxy).inc()
+    retry_histogram.labels(proxy=_proxy).observe(retry_count)
+    retry_delay_histogram.labels(proxy=_proxy).observe(delay)
+
+    logger.warning(f"[{worker_id}]: backing off {delay:.2f}s")
+    await asyncio.sleep(delay)
+
+
 async def work(
     worker_id: int,
     proxy_manager: ProxyManager,
     rate_limiter: RateLimiter,
     player_nf_queue: Queue[NotFoundStruct],
     player_sc_producer: QueueProducer[ScrapedStruct],
+    player_banned_producer: QueueProducer[PlayerBannedStruct],
 ):
-    async with ClientSession() as session:
+    retry_tracker = RetryTracker(base_delay=10.0, max_delay=300.0, decay_window=300.0)
+    async with build_session() as session:
         while True:
             # get proxy
             proxy = await get_proxy(proxy_manager, worker_id)
-            _proxy = proxy.split("@")[1]
 
             # handle exceptions
             if proxy is None:
                 logger.error(f"[{worker_id}]: No proxy available.")
                 await asyncio.sleep(10)
                 continue
+
+            _proxy = proxy.split("@")[1]
 
             # get player from kafka
             result = await player_nf_queue.get_one()
@@ -215,14 +220,35 @@ async def work(
                         logger.error(
                             f"[{worker_id}]: Failed to commit requeued player offset: {commit_error}"
                         )
-                await asyncio.sleep(10)
+                await handle_retry(retry_tracker, worker_id, proxy)
+                continue
+
+            if runemetrics_response is None:
+                # unreachable in practice: scrape_player always pairs a None
+                # response with an error, but keep the worker alive regardless
+                logger.error(f"[{worker_id}][{player_data.name}]: no scrape data")
                 continue
 
             # update player data
+            old_label = player_data.label_jagex
             player_data = await update_player(
                 player_data=player_data,
                 runemetrics_response=runemetrics_response,
             )
+
+            # emit a ban event only on the transition into label_jagex = 2
+            if old_label != 2 and player_data.label_jagex == 2:
+                banned_event = PlayerBannedStruct(
+                    metadata=MetaData(version=1, source="runemetrics_scraper"),
+                    player_id=player_data.id,
+                    name=player_data.name,
+                )
+                produce_error = await player_banned_producer.put([banned_event])
+                if produce_error:
+                    logger.error(
+                        f"[{worker_id}]: Failed to produce banned player: {produce_error}"
+                    )
+
             # create hiscore data
             try:
                 scraped_data = ScrapedStruct(
@@ -248,6 +274,7 @@ async def work(
 
             # push data to kafka
             success_counter.labels(proxy=_proxy).inc()
+            retry_tracker.record_attempt(worker_id, success=True)
             produce_error = await player_sc_producer.put([scraped_data])
             if produce_error:
                 logger.error(
@@ -267,7 +294,8 @@ async def work(
 
 
 async def main():
-    proxy_manager = ProxyManager(api_key=ProxySettings().PROXY_API_KEY)
+    start_metrics_server(port=ScraperSettings().METRICS_PORT)
+    proxy_manager = ProxyManager(api_key=ProxySettings().PROXY_API_KEY)  # type: ignore[call-arg]
     proxies = await proxy_manager.fetch_proxies()
 
     # initialize kafka producers and consumers
@@ -299,28 +327,56 @@ async def main():
             ),
         ),
     )
-    for queue in (player_nf_queue, player_sc_producer):
+    player_banned_producer = QueueFactory.create_queue(
+        model=PlayerBannedStruct,
+        queue_type="producer",
+        backend_type="kafka",
+        config=KafkaConfig(
+            topic="players.banned",
+            bootstrap_servers=b_server,
+            producer=True,
+            producer_config=KafkaProducerConfig(
+                partition_key_fn=lambda message: str(message.player_id % 10)
+            ),
+        ),
+    )
+    for queue in (player_nf_queue, player_sc_producer, player_banned_producer):
         if isinstance(queue, Exception):
             raise queue
 
     assert isinstance(player_nf_queue, Queue)
     assert isinstance(player_sc_producer, QueueProducer)
+    assert isinstance(player_banned_producer, QueueProducer)
 
     await player_nf_queue.start()
     await player_sc_producer.start()
+    await player_banned_producer.start()
 
     # start workers
+    proxy_settings = ProxySettings()  # type: ignore[call-arg]
     workers = [
         asyncio.create_task(
             work(
                 worker_id=worker_id,
                 proxy_manager=proxy_manager,
                 rate_limiter=RateLimiter(
-                    calls_per_interval=ProxySettings().MAX_CALLS,
-                    interval=ProxySettings().INTERVAL,
+                    windows=[
+                        Window(
+                            name="minute",
+                            count=proxy_settings.MAX_CALLS,
+                            interval_ms=proxy_settings.INTERVAL_MS,
+                        ),
+                        Window(
+                            name="second",
+                            count=proxy_settings.MAX_CALLS_PER_SECOND,
+                            interval_ms=proxy_settings.SECOND_INTERVAL_MS,
+                        ),
+                    ],
+                    on_wait=on_rate_limit_wait,
                 ),
                 player_nf_queue=player_nf_queue,
                 player_sc_producer=player_sc_producer,
+                player_banned_producer=player_banned_producer,
             )
         )
         for worker_id in range(len(proxies))

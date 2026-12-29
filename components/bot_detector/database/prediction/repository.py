@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict
 
 import sqlalchemy as sqla
@@ -45,7 +46,7 @@ class PredictionLatestRepo(PredictionLatestInterface):
     async def insert(
         self,
         async_session: AsyncSession,
-        predictions: list[PredictionCreate],
+        predictions: Sequence[PredictionCreate],
     ) -> None:
         logger.info(f"Inserting {len(predictions)} rows into prediction_latest")
 
@@ -58,7 +59,6 @@ class PredictionLatestRepo(PredictionLatestInterface):
             ]
         )
         await async_session.execute(sql_insert)
-        await async_session.commit()
 
 
 class PredictionRepo(PredictionInterface):
@@ -91,7 +91,7 @@ class PredictionRepo(PredictionInterface):
     async def insert(
         self,
         async_session: AsyncSession,
-        predictions: list[PredictionCreate],
+        predictions: Sequence[PredictionCreate],
     ) -> None:
         logger.info(f"Inserting {len(predictions)} rows into prediction")
 
@@ -104,4 +104,3 @@ class PredictionRepo(PredictionInterface):
             ]
         )
         await async_session.execute(sql_insert)
-        await async_session.commit()

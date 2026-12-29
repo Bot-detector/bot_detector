@@ -2,8 +2,6 @@ from typing import Any, Literal, Type, TypeVar
 
 from bot_detector.event_queue.adapters.kafka import KafkaLagProbe
 from bot_detector.event_queue.adapters.memory import MemoryLagProbe
-from bot_detector.event_queue.lag_probe import LagProbeProtocol
-
 from bot_detector.event_queue.core import (
     Queue,
     QueueBackendConsumerProtocol,
@@ -12,6 +10,7 @@ from bot_detector.event_queue.core import (
     QueueConsumer,
     QueueProducer,
 )
+from bot_detector.event_queue.lag_probe import LagProbeProtocol
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
@@ -28,6 +27,7 @@ def create_adapter_memory(
     QueueBackendProtocol[T]
     | QueueBackendProducerProtocol[T]
     | QueueBackendConsumerProtocol[T]
+    | InvalidConfig
 ):
     from bot_detector.event_queue.adapters.memory import (
         InMemoryAdapter,
@@ -37,7 +37,7 @@ def create_adapter_memory(
     )
 
     if not isinstance(config, InMemoryConfig):
-        raise InvalidConfig(f"Expected InMemoryConfig but got {type(config)}")
+        return InvalidConfig(f"Expected InMemoryConfig but got {type(config)}")
 
     if queue_type == "queue":
         return InMemoryAdapter[model](cls=model, config=config)
@@ -55,6 +55,7 @@ def create_adapter_kafka(
     QueueBackendProtocol[T]
     | QueueBackendProducerProtocol[T]
     | QueueBackendConsumerProtocol[T]
+    | InvalidConfig
 ):
     from bot_detector.event_queue.adapters.kafka import (
         AIOKafkaAdapter,
@@ -64,7 +65,7 @@ def create_adapter_kafka(
     )
 
     if not isinstance(config, KafkaConfig):
-        raise InvalidConfig(f"Expected KafkaConfig but got {type(config)}")
+        return InvalidConfig(f"Expected KafkaConfig but got {type(config)}")
 
     if queue_type == "queue":
         return AIOKafkaAdapter[model](cls=model, config=config)
@@ -89,6 +90,13 @@ def create_lag_probe(
             return ValueError(f"Unknown backend_type: {backend_type}")
 
 
+def _queue_name(model: Type[T], config: Any) -> str:
+    """Identity used for metrics labels: the topic when the backend has
+    one (kafka), otherwise the model name (memory)."""
+    topic = getattr(config, "topic", None)
+    return topic if isinstance(topic, str) and topic else model.__name__
+
+
 class QueueFactory:
     @staticmethod
     def create_queue(
@@ -97,6 +105,12 @@ class QueueFactory:
         backend_type: Literal["memory", "kafka"],
         config: Any,
     ) -> Queue[T] | QueueProducer[T] | QueueConsumer[T] | Exception:
+        """Errors come back as values (repo convention), never raised.
+
+        Note: memory producer/consumer shapes are standalone adapters with
+        separate queues; only queue_type="queue" yields a connected pair.
+        Kafka pairs work through the shared topic instead.
+        """
         match backend_type:
             case "memory":
                 adapter = create_adapter_memory(model, config, queue_type)
@@ -105,13 +119,17 @@ class QueueFactory:
             case _:
                 return ValueError(f"Unknown backend_type: {backend_type}")
 
+        if isinstance(adapter, Exception):
+            return adapter
+
+        name = _queue_name(model=model, config=config)
         match queue_type:
             case "queue" if isinstance(adapter, QueueBackendProtocol):
-                queue = Queue[model](adapter)
+                queue = Queue[model](adapter, name=name)
             case "producer" if isinstance(adapter, QueueBackendProducerProtocol):
-                queue = QueueProducer[model](adapter)
+                queue = QueueProducer[model](adapter, name=name)
             case "consumer" if isinstance(adapter, QueueBackendConsumerProtocol):
-                queue = QueueConsumer[model](adapter)
+                queue = QueueConsumer[model](adapter, name=name)
             case _:
                 return ValueError(f"Unknown queue_type: {queue_type}")
         return queue

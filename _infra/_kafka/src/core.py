@@ -7,8 +7,11 @@ from kafka import KafkaProducer
 sys.path.insert(0, "/app/_shared")
 
 from config import KafkaSeederConfig, load_names
+from seeders.players_banned import create_players_banned
+from seeders.players_not_found import create_players_not_found
 from seeders.players_scraped import create_players_scraped
 from seeders.players_to_scrape import create_players_to_scrape
+from seeders.reports_to_insert import create_reports_to_insert
 from topics import create_topics
 
 config = KafkaSeederConfig()
@@ -65,6 +68,71 @@ def seed_players_scraped(
     print("Done seeding players.scraped")
 
 
+def seed_reports_to_insert(
+    producer: KafkaProducer,
+    names: list[str],
+    player_count: int,
+    reports_per_player: int,
+):
+    print(
+        f"Seeding {player_count} players with {reports_per_player} reports each to reports.to_insert..."
+    )
+
+    players = []
+    for to_scrape in create_players_to_scrape(names=names, count=player_count):
+        players.append(to_scrape.player_data)
+
+    for report in create_reports_to_insert(players, reports_per_player):
+        producer.send(
+            topic="reports.to_insert",
+            value=report.model_dump(mode="json"),
+        )
+    producer.flush()
+    print("Done seeding reports.to_insert")
+
+
+def seed_players_not_found(
+    producer: KafkaProducer,
+    names: list[str],
+    count: int,
+):
+    print(f"Seeding {count} not-found players to players.not_found...")
+
+    players = []
+    for to_scrape in create_players_to_scrape(names=names, count=count):
+        players.append(to_scrape.player_data)
+
+    for not_found in create_players_not_found(players, count):
+        producer.send(
+            topic="players.not_found",
+            value=not_found.model_dump(mode="json"),
+        )
+        print(f"  -> {not_found.player_data.name} (id={not_found.player_data.id})")
+    producer.flush()
+    print("Done seeding players.not_found")
+
+
+def seed_players_banned(
+    producer: KafkaProducer,
+    names: list[str],
+    count: int,
+):
+    print(f"Seeding {count} banned players to players.banned...")
+
+    players = []
+    for to_scrape in create_players_to_scrape(names=names, count=count):
+        players.append(to_scrape.player_data)
+
+    for banned in create_players_banned(players, count):
+        producer.send(
+            topic="players.banned",
+            value=banned.model_dump(mode="json"),
+        )
+        print(f"  -> {banned.name} (id={banned.player_id})")
+    producer.flush()
+    print("Done seeding players.banned")
+
+
 def main():
     random.seed(config.RANDOM_SEED)
 
@@ -90,8 +158,27 @@ def main():
             scrapes_per_player=config.SEED_SCRAPES_PER_PLAYER,
         )
 
+    if config.SEED_NOT_FOUND > 0:
+        seed_players_not_found(
+            producer=producer,
+            names=names,
+            count=config.SEED_NOT_FOUND,
+        )
+
     if config.SEED_REPORTS > 0:
-        print("Report seeding not yet implemented")
+        seed_reports_to_insert(
+            producer=producer,
+            names=names,
+            player_count=config.SEED_PLAYERS,
+            reports_per_player=config.SEED_REPORTS,
+        )
+
+    if config.SEED_BANNED > 0:
+        seed_players_banned(
+            producer=producer,
+            names=names,
+            count=config.SEED_BANNED,
+        )
 
 
 if __name__ == "__main__":

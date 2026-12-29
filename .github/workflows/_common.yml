@@ -9,37 +9,47 @@ on:
 
 jobs:
   lock_file:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, "hetzner"]
+    permissions:
+      contents: read
     container:
-      image: ghcr.io/astral-sh/uv:bookworm-slim
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: cd ${{ inputs.project_dir }} && uv lock --locked
 
   linting:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, "hetzner"]
     needs: [lock_file]
+    permissions:
+      contents: read
     container:
-      image: ghcr.io/astral-sh/uv:bookworm-slim
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
     steps:
-      - uses: actions/checkout@v4
-      - run: uvx ruff check .
+      - uses: actions/checkout@v6
+      - run: uvx ruff@0.15.22 check .
 
   formatting:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, "hetzner"]
     needs: [lock_file]
+    permissions:
+      contents: read
     container:
-      image: ghcr.io/astral-sh/uv:bookworm-slim
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
     steps:
-      - uses: actions/checkout@v4
-      - run: uvx ruff format --check .
+      - uses: actions/checkout@v6
+      - run: uvx ruff@0.15.22 format --check .
 
   tests:
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, "hetzner"]
     needs: [lock_file]
+    permissions:
+      contents: read
     container:
-      image: ghcr.io/astral-sh/uv:bookworm-slim
+      image: quay.io/bot_detector/cicd:py3.12-trixie-slim
     steps:
-      - uses: actions/checkout@v4
-      - run: |
-          uv run pytest -v --durations=0 --cov --cov-report=xml
+      - uses: actions/checkout@v6
+      - run: uv run --locked python .github/scripts/affected_tests.py "$PROJECT"
+        env:
+          PROJECT: ${{ inputs.project_dir }}

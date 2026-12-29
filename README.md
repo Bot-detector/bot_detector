@@ -111,10 +111,7 @@ flowchart TD
 
     subgraph Scraping
         KafkaToScrape --> HighscoreScraper(Highscore Scraper)
-        HighscoreScraper --> KafkaNotFound[/"Kafka: players.not_found"/]
-        HighscoreScraper --> KafkaScraped[/"Kafka: players.scraped"/]
-        KafkaNotFound --> RunemetricsScraper(Runemetrics Scraper)
-        RunemetricsScraper --> KafkaScraped
+        HighscoreScraper -->|"not found = possible ban"| KafkaScraped[/"Kafka: players.scraped"/]
     end
 
     subgraph Processing
@@ -136,6 +133,9 @@ flowchart TD
         ReportWorker --> MySQL[(MySQL)]
     end
 ```
+
+The ban flow in detail (possible bans, broadcast, report archive): [docs/ban-pipeline.md](docs/ban-pipeline.md)
+
 # interesting commands
 ```sh
 find . -type f -name "pyproject.toml" -not -path "*/.venv/*" -path "*/projects/*" -execdir sh -c 'echo "🔄 Updating lock in $(pwd)"; uv lock' \;
@@ -157,3 +157,11 @@ delete all branches that are gone in the remote
 ```sh
 git fetch --prune && git branch -vv | awk '/: gone]/{print $1}' | xargs -r echo git branch -D
 ```
+
+### Running project tests
+
+Run `uv run --locked python .github/scripts/affected_tests.py projects/firehose` from the repository root to reproduce a project's manual CI check. The project manifest selects its base and component tests.
+
+On pushes to `develop`, the affected tests workflow compares the previous and current commits. It follows Python imports to dependent bricks and simulation scenarios, then runs unit tests and simulations in separate jobs. Shared test configuration changes or an unavailable baseline run both suites in full. Full-scale scraper simulations marked `load` run nightly and on manual workflow dispatch. Pushes retain the smaller replay case.
+
+Use `uv run --locked python .github/scripts/affected_tests.py HEAD~1 --unit` or replace `--unit` with `--sim` to check the latest commit locally. The comparison excludes uncommitted changes.

@@ -47,8 +47,24 @@ def scraped_batch() -> list[ScrapedStruct]:
     ]
 
 
-def test_sample():
-    assert core is not None
+def test_transform_scraped_struct_maps_jagex_activity_names(
+    scraped_batch: list[ScrapedStruct],
+) -> None:
+    scraped = scraped_batch[0].model_copy(deep=True)
+    scraped.highscore_data.skills = {"Runecraft": 5_000_000}  # type: ignore[union-attr]
+    scraped.highscore_data.activities = {  # type: ignore[union-attr]
+        "Abyssal Sire": 1200,
+        "LMS - Rank": 2500,
+        "Soul Wars Zeal": 9000,
+    }
+
+    player, input_data = core.transform_scraped_struct(scraped)
+
+    assert player is scraped
+    assert input_data.runecraft == 5_000_000
+    assert input_data.abyssal_sire == 1200
+    assert input_data.lms_rank == 2500
+    assert input_data.soul_wars_zeal == 9000
 
 
 @pytest.mark.asyncio
@@ -69,7 +85,7 @@ async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_
             max_messages=10,
             data_to_predict_queue=queue,
             api=AsyncMock(),
-            session_factory=AsyncMock(),
+            predictions_queue=AsyncMock(),
         )
 
     queue.put.assert_awaited_once_with(data_to_predict_batch)
@@ -77,7 +93,7 @@ async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_
 
 
 @pytest.mark.asyncio
-async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_db_error(
+async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_publish_error(
     monkeypatch: pytest.MonkeyPatch,
     data_to_predict_batch: list[DataToPredictStruct],
 ) -> None:
@@ -86,15 +102,13 @@ async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_
     queue.put = AsyncMock(return_value=Exception("requeue failed"))
     queue.commit = AsyncMock()
 
+    predictions_queue = AsyncMock()
+    predictions_queue.put = AsyncMock(return_value=Exception("publish failed"))
+
     monkeypatch.setattr(
         core,
         "predict",
         AsyncMock(return_value=[AsyncMock(model_dump=lambda: {"bot": 1.0})]),
-    )
-    monkeypatch.setattr(
-        core,
-        "insert_prediction_results",
-        AsyncMock(side_effect=Exception("db failed")),
     )
     monkeypatch.setattr(core.asyncio, "sleep", AsyncMock(side_effect=_StopLoop()))
 
@@ -103,11 +117,41 @@ async def test_consume_data_to_predict_does_not_commit_when_requeue_fails_after_
             max_messages=10,
             data_to_predict_queue=queue,
             api=AsyncMock(),
-            session_factory=AsyncMock(),
+            predictions_queue=predictions_queue,
         )
 
     queue.put.assert_awaited_once_with(data_to_predict_batch)
     queue.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_consume_data_to_predict_commits_after_publish(
+    monkeypatch: pytest.MonkeyPatch,
+    data_to_predict_batch: list[DataToPredictStruct],
+) -> None:
+    queue = AsyncMock()
+    queue.get_many = AsyncMock(side_effect=[data_to_predict_batch, []])
+    queue.commit = AsyncMock()
+
+    predictions_queue = AsyncMock()
+
+    monkeypatch.setattr(
+        core,
+        "predict",
+        AsyncMock(return_value=[AsyncMock(model_dump=lambda: {"bot": 1.0})]),
+    )
+    monkeypatch.setattr(core.asyncio, "sleep", AsyncMock(side_effect=_StopLoop()))
+
+    with pytest.raises(_StopLoop):
+        await core.consume_data_to_predict(
+            max_messages=10,
+            data_to_predict_queue=queue,
+            api=AsyncMock(),
+            predictions_queue=predictions_queue,
+        )
+
+    predictions_queue.put.assert_awaited_once()
+    queue.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -128,7 +172,7 @@ async def test_consume_player_scraped_does_not_commit_when_requeue_fails_after_p
             max_messages=10,
             player_sc_queue=queue,
             api=AsyncMock(),
-            session_factory=AsyncMock(),
+            predictions_queue=AsyncMock(),
         )
 
     queue.put.assert_awaited_once_with(scraped_batch)
@@ -136,7 +180,7 @@ async def test_consume_player_scraped_does_not_commit_when_requeue_fails_after_p
 
 
 @pytest.mark.asyncio
-async def test_consume_player_scraped_does_not_commit_when_requeue_fails_in_outer_handler(
+async def test_consume_player_scraped_does_not_commit_when_requeue_fails_after_publish_error(
     monkeypatch: pytest.MonkeyPatch,
     scraped_batch: list[ScrapedStruct],
 ) -> None:
@@ -145,15 +189,13 @@ async def test_consume_player_scraped_does_not_commit_when_requeue_fails_in_oute
     queue.put = AsyncMock(return_value=Exception("requeue failed"))
     queue.commit = AsyncMock()
 
+    predictions_queue = AsyncMock()
+    predictions_queue.put = AsyncMock(return_value=Exception("publish failed"))
+
     monkeypatch.setattr(
         core,
         "predict",
         AsyncMock(return_value=[AsyncMock(model_dump=lambda: {"bot": 1.0})]),
-    )
-    monkeypatch.setattr(
-        core,
-        "insert_prediction_results",
-        AsyncMock(side_effect=Exception("db failed")),
     )
     monkeypatch.setattr(core.asyncio, "sleep", AsyncMock(side_effect=_StopLoop()))
 
@@ -162,7 +204,7 @@ async def test_consume_player_scraped_does_not_commit_when_requeue_fails_in_oute
             max_messages=10,
             player_sc_queue=queue,
             api=AsyncMock(),
-            session_factory=AsyncMock(),
+            predictions_queue=predictions_queue,
         )
 
     queue.put.assert_awaited_once_with(scraped_batch)

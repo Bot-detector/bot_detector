@@ -80,7 +80,7 @@ class ReportRepo(ReportInterface):
                 `on_members_world` TINYINT DEFAULT NULL,
                 `on_pvp_world` TINYINT DEFAULT NULL,
                 `world_number` SMALLINT UNSIGNED DEFAULT NULL
-            ) ENGINE=MEMORY;
+            ) ENGINE=InnoDB;
         """
         )
 
@@ -182,15 +182,15 @@ class ReportRepo(ReportInterface):
                 SELECT
                     1
                 FROM report_gear rg
-                WHERE tr.equip_head_id = rg.equip_head_id
-                AND tr.equip_amulet_id = rg.equip_amulet_id
-                AND tr.equip_torso_id = rg.equip_torso_id
-                AND tr.equip_legs_id = rg.equip_legs_id
-                AND tr.equip_boots_id = rg.equip_boots_id
-                AND tr.equip_cape_id = rg.equip_cape_id
-                AND tr.equip_hands_id = rg.equip_hands_id
-                AND tr.equip_weapon_id = rg.equip_weapon_id
-                AND tr.equip_shield_id = rg.equip_shield_id
+                WHERE tr.equip_head_id <=> rg.equip_head_id
+                AND tr.equip_amulet_id <=> rg.equip_amulet_id
+                AND tr.equip_torso_id <=> rg.equip_torso_id
+                AND tr.equip_legs_id <=> rg.equip_legs_id
+                AND tr.equip_boots_id <=> rg.equip_boots_id
+                AND tr.equip_cape_id <=> rg.equip_cape_id
+                AND tr.equip_hands_id <=> rg.equip_hands_id
+                AND tr.equip_weapon_id <=> rg.equip_weapon_id
+                AND tr.equip_shield_id <=> rg.equip_shield_id
             );
         """
         )
@@ -242,16 +242,16 @@ class ReportRepo(ReportInterface):
                     AND rl.x_coord = tr.x_coord
                     AND rl.y_coord = tr.y_coord
                     AND rl.z_coord = tr.z_coord
-                JOIN report_gear rg
-                    ON rg.equip_head_id = tr.equip_head_id
-                    AND rg.equip_amulet_id = tr.equip_amulet_id
-                    AND rg.equip_torso_id = tr.equip_torso_id
-                    AND rg.equip_legs_id = tr.equip_legs_id
-                    AND rg.equip_boots_id = tr.equip_boots_id
-                    AND rg.equip_cape_id = tr.equip_cape_id
-                    AND rg.equip_hands_id = tr.equip_hands_id
-                    AND rg.equip_weapon_id = tr.equip_weapon_id
-                    AND rg.equip_shield_id = tr.equip_shield_id
+                LEFT JOIN report_gear rg
+                    ON rg.equip_head_id <=> tr.equip_head_id
+                    AND rg.equip_amulet_id <=> tr.equip_amulet_id
+                    AND rg.equip_torso_id <=> tr.equip_torso_id
+                    AND rg.equip_legs_id <=> tr.equip_legs_id
+                    AND rg.equip_boots_id <=> tr.equip_boots_id
+                    AND rg.equip_cape_id <=> tr.equip_cape_id
+                    AND rg.equip_hands_id <=> tr.equip_hands_id
+                    AND rg.equip_weapon_id <=> tr.equip_weapon_id
+                    AND rg.equip_shield_id <=> tr.equip_shield_id
                 WHERE NOT EXISTS (
                     SELECT 1 FROM report rp
                     WHERE 1
@@ -270,18 +270,22 @@ class ReportRepo(ReportInterface):
         sql_create_temp_report = self._create_temp_report()
         sql_insert_temp_report = self._insert_temp_report()
         sql_insert_sighting = self._insert_sighting()
-        sql_insert_gear = self._insert_gear()
-        sql_insert_location = self._insert_location()
-        sql_insert_report = self._insert_report()
+        # sql_insert_gear = self._insert_gear()
+        # sql_insert_location = self._insert_location()
+        # sql_insert_report = self._insert_report()
 
-        await async_session.execute(sqla.text("DROP TABLE IF EXISTS temp_report;"))
+        await async_session.execute(
+            sqla.text("DROP TEMPORARY TABLE IF EXISTS temp_report;")
+        )
         await async_session.execute(sql_create_temp_report)
         await async_session.execute(sql_insert_temp_report, params=_reports)
         await async_session.execute(sql_insert_sighting)
-        await async_session.execute(sql_insert_gear)
-        await async_session.execute(sql_insert_location)
-        await async_session.execute(sql_insert_report)
-        await async_session.execute(sqla.text("DROP TABLE IF EXISTS temp_report;"))
+        # await async_session.execute(sql_insert_gear)
+        # await async_session.execute(sql_insert_location)
+        # await async_session.execute(sql_insert_report)
+        await async_session.execute(
+            sqla.text("DROP TEMPORARY TABLE IF EXISTS temp_report;")
+        )
 
     async def select(self, async_session: AsyncSession) -> None:
         raise NotImplementedError()

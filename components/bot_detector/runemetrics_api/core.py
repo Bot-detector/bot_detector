@@ -1,8 +1,9 @@
 import logging
 import time
+from typing import Literal, overload
 
 from aiohttp import ClientSession
-from osrs.utils import RateLimiter
+from bot_detector.rate_limiter import RateLimiter, Window
 from pydantic import BaseModel
 
 from .exceptions import Undefined, UnexpectedRedirection
@@ -43,10 +44,28 @@ class RuneMetrics:
     def __init__(
         self,
         proxy: str = "",
-        rate_limiter: RateLimiter = RateLimiter(),
+        rate_limiter: RateLimiter = RateLimiter(
+            windows=[Window(name="default", count=60, interval_ms=60_000)]
+        ),
     ) -> None:
         self.proxy = proxy
         self.rate_limiter = rate_limiter
+
+    @overload
+    async def get(
+        self,
+        player_name: str,
+        session: ClientSession | None,
+        return_latency: Literal[False] = False,
+    ) -> RuneMetricsResponse: ...
+
+    @overload
+    async def get(
+        self,
+        player_name: str,
+        session: ClientSession | None,
+        return_latency: Literal[True],
+    ) -> tuple[RuneMetricsResponse, float]: ...
 
     async def get(
         self,

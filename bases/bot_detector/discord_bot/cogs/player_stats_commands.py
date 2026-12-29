@@ -5,7 +5,11 @@ from typing import Any
 
 import discord
 from bot_detector.discord_bot.dependencies import BotDependencies
-from bot_detector.discord_bot.utils import VERIFIED_PLAYER_ROLE
+from bot_detector.discord_bot.utils import (
+    VERIFIED_PLAYER_ROLE,
+    build_kc_embed,
+    resolve_primary_rsn,
+)
 from discord import Color, Embed
 from discord.ext import commands
 from discord.ext.commands import Cog, Context
@@ -174,23 +178,24 @@ class playerStatsCommands(Cog):
         logger.debug(f"{ctx.author.name=}, {ctx.author.id=}, looking up: {player_name}")
         await ctx.typing()
 
-        assert self.deps.public_api is not None
-        player = await self.deps.public_api.get_player(player_name=player_name)
+        assert self.deps.legacy_api is not None
+        player = await self.deps.legacy_api.get_player(player_name=player_name)
 
         if not player:
             await ctx.reply("Something went terribly wrong. :(")
             return
 
-        assert self.deps.public_api is not None
-        player_hiscore = await self.deps.public_api.get_hiscore_latest(
-            player_id=player.get("id")
+        player_id = player.get("id")
+        assert isinstance(player_id, int)
+        player_hiscore_result = await self.deps.legacy_api.get_hiscore_latest(
+            player_id=player_id
         )
 
-        if not player_hiscore:
+        if not player_hiscore_result:
             await ctx.reply("Could not find the user in our database")
             return
 
-        player_hiscore: dict[str, Any] = player_hiscore[0]  # type: ignore
+        player_hiscore: dict[str, Any] = player_hiscore_result[0]  # type: ignore
         ts = player_hiscore.get("timestamp")
 
         embeds = []
@@ -247,8 +252,8 @@ class playerStatsCommands(Cog):
         logger.debug(f"{ctx.author.name=}, {ctx.author.id=}, Requesting kc")
         await ctx.typing()
 
-        assert self.deps.public_api is not None
-        linked_accounts = await self.deps.public_api.get_discord_links(
+        assert self.deps.legacy_api is not None
+        linked_accounts = await self.deps.legacy_api.get_discord_links(
             discord_id=str(ctx.author.id)
         )
 
@@ -270,100 +275,17 @@ class playerStatsCommands(Cog):
             if acc.get("Verified_status") == 1
         ]
 
-        data = await self.deps.public_api.get_report_score(  # type: ignore
-            player_names=[n["name"] for n in linked_accounts]
+        assert self.deps.public_api is not None
+        data = await self.deps.public_api.get_report_score(
+            names=[n["name"] for n in linked_accounts]
         )
 
         if not data:
             await ctx.reply("No data found.")
             return
 
-        reports_submitted = sum(d["count"] for d in data if not d.get("manual_detect"))
-        possible_bans = sum(
-            d["count"]
-            for d in data
-            if not d.get("manual_detect")
-            and not d.get("confirmed_ban")
-            and d.get("possible_ban")
-        )
-        confirmed_bans = sum(
-            d["count"]
-            for d in data
-            if not d.get("manual_detect")
-            and d.get("confirmed_ban")
-            and d.get("possible_ban")
-        )
-
-        manual_confirmed_ban = sum(
-            d["count"]
-            for d in data
-            if d.get("manual_detect") and d.get("confirmed_ban")
-        )
-        manual_confirmed_player = sum(
-            d["count"]
-            for d in data
-            if d.get("manual_detect")
-            and not d.get("confirmed_ban")
-            and d.get("confirmed_player")
-        )
-        manual_flags = sum(d["count"] for d in data if d.get("manual_detect"))
-        confirmed_manual_flags = manual_confirmed_ban + manual_confirmed_player
-        manual_flag_accuracy = (
-            (manual_confirmed_ban / confirmed_manual_flags) * 100
-            if confirmed_manual_flags
-            else 0
-        )
-        logger.info(
-            f"{manual_flags=}, {confirmed_manual_flags=}, {manual_confirmed_ban=}, {manual_confirmed_player=}"
-        )
-
-        primary_rsn = None
-        for account in linked_accounts:
-            if account.get("primary_rsn") == 1:
-                primary_rsn = account.get("name")
-
-        if not primary_rsn and linked_accounts:
-            primary_rsn = linked_accounts[0].get("name")
-
-        embed = discord.Embed(title=f"{primary_rsn}'s Stats", color=0x00FF00)
-        embed.add_field(
-            name="Reports Submitted (Auto):",
-            value=f"{reports_submitted:,}",
-            inline=False,
-        )
-        embed.add_field(
-            name="Possible Bans (Auto):",
-            value=f"{possible_bans:,}",
-            inline=False,
-        )
-        embed.add_field(
-            name="Confirmed Bans (Auto):",
-            value=f"{confirmed_bans:,}",
-            inline=False,
-        )
-
-        if manual_flags:
-            embed.add_field(
-                name="Manual Flags:", value=f"{manual_flags:,}", inline=False
-            )
-            embed.add_field(
-                name="Manual Flag Accuracy:",
-                value=f"{manual_flag_accuracy:.2f}%",
-                inline=False,
-            )
-
-        embed.set_thumbnail(
-            url="https://user-images.githubusercontent.com/5789682/117364618-212a3200-ae8c-11eb-8b42-9ef5e225930d.gif"
-        )
-
-        if reports_submitted == 0:
-            embed.set_footer(
-                text=(
-                    "If you have the plugin installed but are not seeing your KC increase, "
-                    "you may have to disable Anonymous Mode in your plugin settings."
-                ),
-                icon_url="https://raw.githubusercontent.com/Bot-detector/bot-detector/master/src/main/resources/warning.png",
-            )
+        primary_rsn = resolve_primary_rsn(linked_accounts)
+        embed = build_kc_embed(primary_rsn=primary_rsn, data=data)
         await ctx.reply(embed=embed)
 
     @commands.hybrid_command()
@@ -376,8 +298,8 @@ class playerStatsCommands(Cog):
             await ctx.reply("This command must be used in a guild.")
             return
 
-        assert self.deps.public_api is not None
-        linked_accounts = await self.deps.public_api.get_discord_links(
+        assert self.deps.legacy_api is not None
+        linked_accounts = await self.deps.legacy_api.get_discord_links(
             discord_id=str(ctx.author.id)
         )
 
@@ -398,11 +320,12 @@ class playerStatsCommands(Cog):
             for acc in linked_accounts
             if acc.get("Verified_status") == 1
         ]
+
         assert self.deps.public_api is not None
         data = await self.deps.public_api.get_report_score(
-            player_names=[n["name"] for n in linked_accounts]
+            names=[n["name"] for n in linked_accounts]
         )
-        confirmed_bans = sum(d["count"] for d in data if d.get("confirmed_ban"))
+        confirmed_bans = sum(d.count for d in data if d.confirmed_ban)
         logger.debug(confirmed_bans)
 
         role_dict = [
@@ -454,17 +377,19 @@ class playerStatsCommands(Cog):
         await ctx.typing()
 
         assert self.deps.public_api is not None
-        prediction = await self.deps.public_api.get_prediction(
-            player_name=player_name, breakdown=True
+        predictions = await self.deps.public_api.get_prediction(
+            names=[player_name], breakdown=True
         )
 
-        if not prediction:
+        if not predictions:
             await ctx.reply(f"I couldn't get a prediction for **{player_name}**.")
             return
 
+        prediction = predictions[0]
         name = prediction.player_name
         pred_label = prediction.prediction_label or "N/A"
-        confidence = prediction.prediction or 0
+        confidence = prediction.prediction_confidence or 0
+        breakdown = prediction.predictions_breakdown or {}
 
         color = Color.green() if pred_label.lower() == "real_player" else Color.red()
 
@@ -475,8 +400,24 @@ class playerStatsCommands(Cog):
             "============"
         )
 
+        # Build breakdown section
+        _breakdown = [
+            f"- **{k}:** {v * 100:.2f}%" for k, v in breakdown.items() if v > 0
+        ]
+        _breakdown_txt = "No breakdown available."
+        _breakdown_txt = "\n".join(_breakdown) if _breakdown else _breakdown_txt
+
         embed = Embed(color=color, timestamp=datetime.now(timezone.utc))
-        embed.add_field(name="Player Prediction", value=summary_text, inline=False)
+        embed.add_field(
+            name="Player Prediction",
+            value=summary_text,
+            inline=False,
+        )
+        embed.add_field(
+            name="Predictions Breakdown",
+            value=_breakdown_txt,
+            inline=False,
+        )
         embed.set_footer(text=f"Requested by {ctx.author.name}")
 
         await ctx.reply(embed=embed)
@@ -487,8 +428,8 @@ class playerStatsCommands(Cog):
         logger.debug(
             f"{ctx.author.name=}, {ctx.author.id=}, Requesting pwned: {player_name}"
         )
-        assert self.deps.public_api is not None
-        player = await self.deps.public_api.get_player(player_name=player_name)
+        assert self.deps.legacy_api is not None
+        player = await self.deps.legacy_api.get_player(player_name=player_name)
 
         if not player:
             await ctx.reply(f"I couldn't get data for {player_name} :(")
@@ -505,8 +446,9 @@ class playerStatsCommands(Cog):
         logger.debug(
             f"{ctx.author.name=}, {ctx.author.id=}, Requesting gear: {player_name}"
         )
-        assert self.deps.public_api is not None
-        sighting = await self.deps.public_api.get_latest_sighting(
+        assert self.deps.legacy_api is not None
+        assert self.deps.osrs_items is not None
+        sighting = await self.deps.legacy_api.get_latest_sighting(
             player_name=player_name
         )
 
@@ -530,7 +472,7 @@ class playerStatsCommands(Cog):
                 slot = k.capitalize()
 
             if v:
-                item = await self.bot.osrs_items.get_by_id(v)  # type: ignore
+                item = await self.deps.osrs_items.lookup_by_item_id(v)
                 item_name = item.name if item else f"Unknown item (ID: {v})"
 
                 equipped_items += 1
@@ -552,8 +494,8 @@ class playerStatsCommands(Cog):
             f"{ctx.author.name=}, {ctx.author.id=}, Requesting xpgain: {player_name}"
         )
 
-        assert self.deps.public_api is not None
-        gains = await self.deps.public_api.get_xp_gains(player_name=player_name)
+        assert self.deps.legacy_api is not None
+        gains = await self.deps.legacy_api.get_xp_gains(player_name=player_name)
 
         if not gains:
             await ctx.reply(f"I couldn't locate {player_name}'s hiscores gains. Sorry!")

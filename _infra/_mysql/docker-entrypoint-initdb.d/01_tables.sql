@@ -13,8 +13,13 @@ CREATE TABLE Players (
   hardcore_ironman BOOLEAN DEFAULT NULL,
   ultimate_ironman BOOLEAN DEFAULT NULL,
   normalized_name VARCHAR(50),
+  INDEX idx_ban_labels (label_jagex, possible_ban, confirmed_ban),
   UNIQUE KEY Unique_name (name)
 );
+-- idx_ban_labels is optional in production: job_broadcaster's reads do full
+-- scans without it (same as the legacy job) and its batched UPDATEs are
+-- PK-driven, so nothing depends on this index. Add it later if the read
+-- cost ever matters - it is transparent to the queries.
 
 CREATE TABLE migration_hs_v3 (
   player_id INT UNSIGNED NOT NULL
@@ -247,7 +252,35 @@ CREATE TABLE report (
     report_sighting_id,
     report_location_id,
     region_id
-  )
+  ),
+  KEY idx_report_reported_at (reported_at)
+);
+
+CREATE TABLE report_archive (
+  /* denormalized sighting */
+  reported_id INT UNSIGNED NOT NULL,
+  /* denormalized report row */
+  world_number SMALLINT UNSIGNED DEFAULT NULL,
+  on_members_world TINYINT DEFAULT NULL,
+  on_pvp_world TINYINT DEFAULT NULL,
+  reported_at TIMESTAMP NOT NULL,
+  /* denormalized location */
+  region_id MEDIUMINT UNSIGNED NOT NULL,
+  x_coord MEDIUMINT UNSIGNED NOT NULL,
+  y_coord MEDIUMINT UNSIGNED NOT NULL,
+  z_coord MEDIUMINT UNSIGNED NOT NULL,
+  /* denormalized gear */
+  equip_head_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_amulet_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_torso_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_legs_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_boots_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_cape_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_hands_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_weapon_id SMALLINT UNSIGNED DEFAULT NULL,
+  equip_shield_id SMALLINT UNSIGNED DEFAULT NULL,
+  PRIMARY KEY (reported_id, reported_at),
+  KEY idx_region_id (region_id)
 );
 
 CREATE TABLE `Labels` (
@@ -351,3 +384,76 @@ CREATE TABLE `activity` (
   PRIMARY KEY (`activity_id`),
   UNIQUE KEY `unique_activity_name` (`activity_name`)
 );
+
+CREATE TABLE `apiUser` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `username` tinytext NOT NULL,
+  `token` tinytext NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_used` datetime DEFAULT NULL,
+  `ratelimit` int NOT NULL DEFAULT '100',
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  PRIMARY KEY (`id`),
+  KEY `idx_token` (`token`(15))
+);
+
+CREATE TABLE `apiPermissions` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `permission` text NOT NULL,
+  PRIMARY KEY (`id`)
+);
+
+INSERT INTO apiPermissions (permission) VALUES
+  ('request_highscores'),
+  ('verify_ban'),
+  ('create_token'),
+  ('verify_players'),
+  ('discord_general');
+
+CREATE TABLE `apiUserPerms` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `permission_id` int NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `FK_apiUserPerms_apiUser` (`user_id`),
+  KEY `FK_apiUserPerms_apiPermission` (`permission_id`),
+  CONSTRAINT `FK_apiUserPerms_apiPermission`
+    FOREIGN KEY (`permission_id`) REFERENCES `apiPermissions` (`id`),
+  CONSTRAINT `FK_apiUserPerms_apiUser`
+    FOREIGN KEY (`user_id`) REFERENCES `apiUser` (`id`)
+);
+
+CREATE TABLE `apiUsage` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `timestamp` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `route` text,
+  PRIMARY KEY (`id`),
+  KEY `FK_apiUsage_apiUser` (`user_id`),
+  KEY `idx_usr_ts` (`user_id`,`timestamp`),
+  CONSTRAINT `FK_apiUsage_apiUser`
+    FOREIGN KEY (`user_id`) REFERENCES `apiUser` (`id`)
+);
+
+-- Seed: test API user (username: testuser, password/token: test-token-123)
+INSERT INTO apiUser (username, token, is_active) VALUES
+  ('testuser', 'test-token-123', 1);
+
+-- Seed: give testuser the discord_general permission (id=5)
+INSERT INTO apiUserPerms (user_id, permission_id) VALUES
+  (1, 5);
+
+-- Seed: sample feedback for smoke tests
+INSERT INTO PredictionsFeedback (voter_id, subject_id, prediction, confidence, vote, feedback_text, proposed_label)
+SELECT v.id, s.id, 'Real_Player', 0.85, 1, 'looks legit', 'Real_Player'
+FROM Players v, Players s
+WHERE v.name = 'extreme4all' AND s.name = 'ferrariic'
+LIMIT 1;
+-- firehose permission (allowlist for keyed firehose consumer groups)
+INSERT INTO apiPermissions (permission)
+SELECT 'firehose' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM apiPermissions WHERE permission = 'firehose');
+
+-- use ./99_local.sql for testing local overrides (e.g. for seeding test data)
+-- also useful for adding permissions
+
