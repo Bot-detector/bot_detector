@@ -16,6 +16,7 @@ The full command writes `out/players_latest.parquet`, the default source in note
 
 ## Export behavior
 
+- Each exported row requires latest hiscores and carries the flags and `label_id` stored on `Players`. The `label` description is null when the ID has no matching row in `Labels`.
 - Queries use an ordered player-ID cursor. `--start-after-id` gives an exclusive lower bound and `--max-id` gives an exclusive upper bound.
 - The exporter uses one connection and writes one Parquet row group per batch. Use `--batch-size` and `--sleep` to control the workload. Each batch reads the state available to that query, so the file may span updates made during export.
 - With `--append`, the script copies the existing file into the new output before writing additional rows. Use the last exported player ID with `--start-after-id` to avoid overlap. A failed export leaves the previous file available.

@@ -49,7 +49,7 @@ select
     hdl.activities
 from Players pl
 join highscore_data_latest hdl on hdl.player_id = pl.id
-join Labels l on l.id = pl.label_id
+left join Labels l on l.id = pl.label_id
 where pl.id > :last_id
 """
 _PAGINATION = "order by pl.id asc limit :batch_size"
