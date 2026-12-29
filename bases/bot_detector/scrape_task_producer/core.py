@@ -91,6 +91,7 @@ class FetchParams:
         self.set_step("normal")
         self.update_date(days=max_days, infinity=True)
         self.player_id = 0
+        self.done = False
 
 
 async def produce_players(
@@ -202,14 +203,24 @@ async def process_players(
     while True:
         token = wide_event.set({})
         try:
-            lag = await lag_probe.lag(topic=lag_topic, group_id=lag_group_id)
-            if last_day != date.today():
+            now = datetime.now()
+            today = now.date()
+            if last_day != today:
                 wide_event.add({"new_day_reset": True})
                 _force_log()
                 new_day_reset_counter.inc()
-                last_day = date.today()
+                last_day = today
                 fp.reset_for_new_day(max_days)
 
+            if fp.done:
+                midnight = datetime.combine(today + timedelta(days=1), time.min)
+                sleep_seconds = max((midnight - now).total_seconds(), 1.0)
+                wide_event.add({"done_for_day": {"sleep_seconds": sleep_seconds}})
+                _force_log()
+                await asyncio.sleep(sleep_seconds)
+                continue
+
+            lag = await lag_probe.lag(topic=lag_topic, group_id=lag_group_id)
             if lag >= Settings().MAX_LAG:
                 wide_event.add({"lag_throttle": {"lag": lag}})
                 _force_log()
@@ -244,17 +255,7 @@ async def process_players(
             )
 
             if fp.done:
-                fp.done = False
                 done_for_day_counter.inc()
-                now = datetime.now()
-                end_of_today = datetime.combine(now.date(), time.max)
-
-                time_remaining = end_of_today - now
-                sleep_time = int(time_remaining.total_seconds())
-                sleep_time = max(sleep_time, 1)  # Ensure at least 1 second sleep
-                wide_event.add({"done_for_day": {"sleep_seconds": sleep_time}})
-                _force_log()
-                await asyncio.sleep(sleep_time)
         except Exception as exc:
             wide_event.add({"error": {"message": str(exc)}})
             raise

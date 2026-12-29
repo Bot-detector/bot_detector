@@ -1,6 +1,10 @@
+import asyncio
 import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from bot_detector.scrape_task_producer import core
 from bot_detector.scrape_task_producer.core import FetchParams, determine_fetch_params
 from bot_detector.structs import PlayerStruct
 
@@ -121,3 +125,52 @@ def test_full_reset_after_confirmed_cycle_exhausted():
     )
     assert result.step == "normal"
     assert result.days == 11
+
+
+@pytest.mark.asyncio
+async def test_completed_cycle_stays_idle_until_next_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.datetime(2026, 12, 28, 23, 59, 58, 500_000)
+    midnight = datetime.datetime(2026, 12, 29)
+    date_type = Mock(wraps=datetime.date)
+    date_type.today.side_effect = lambda: now.date()
+    datetime_type = Mock(wraps=datetime.datetime)
+    datetime_type.now.side_effect = lambda: now
+
+    async def select_player(**query: object) -> list[PlayerStruct]:
+        if now >= midnight:
+            assert query["or_none"] is True
+            assert query["player_id"] == 0
+            raise asyncio.CancelledError
+        return []
+
+    player_repo = Mock(select_player=AsyncMock(side_effect=select_player))
+    lag_probe = Mock(lag=AsyncMock(return_value=0))
+    calls_at_completion: int | None = None
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now, calls_at_completion
+        if calls_at_completion is None:
+            calls_at_completion = player_repo.select_player.await_count
+            now += datetime.timedelta(seconds=1)
+            return
+        assert player_repo.select_player.await_count == calls_at_completion
+        now = midnight
+
+    monkeypatch.setattr(core, "date", date_type)
+    monkeypatch.setattr(core, "datetime", datetime_type)
+    monkeypatch.setattr(core, "asyncio", SimpleNamespace(sleep=sleep))
+
+    with pytest.raises(asyncio.CancelledError):
+        await core.process_players(
+            async_session=MagicMock(),
+            player_repo=player_repo,
+            player_queue=Mock(),
+            lag_probe=lag_probe,
+            lag_topic="scrape",
+            lag_group_id="test",
+        )
+
+    assert calls_at_completion is not None
+    assert player_repo.select_player.await_count == calls_at_completion + 1
